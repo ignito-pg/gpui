@@ -3069,6 +3069,42 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn headless_renderer_interpolates_gradients_in_their_color_space() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        // An odd width puts the middle pixel's center exactly halfway along the gradient.
+        let render_midpoint =
+            |renderer: &mut WgpuHeadlessRenderer, from: Hsla, to: Hsla, color_space| {
+                let mut quad = solid_quad(0.0, 0.0, 65.0, 4.0, from);
+                quad.background =
+                    linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.))
+                        .color_space(color_space);
+                let mut scene = Scene::default();
+                scene.insert_primitive(quad);
+                scene.finish();
+                renderer.render_scene_to_image(&scene, device_size(65, 4))
+            };
+
+        // Halfway between red and blue, as CSS `color-mix()` gives it in each space.
+        let (red, blue) = (gpui::red(), gpui::blue());
+        let image = render_midpoint(&mut renderer, red, blue, ColorSpace::Srgb)?;
+        assert_pixel(&image, 32, 2, [128, 0, 128, 255]);
+
+        let image = render_midpoint(&mut renderer, red, blue, ColorSpace::Oklab)?;
+        assert_pixel(&image, 32, 2, [140, 83, 162, 255]);
+
+        // A mid-tone stop keeps its color in either space. Red and blue have only
+        // 0 and 1 channels, which every transfer function leaves alone, so this is
+        // what checks that the stops are read in the right space.
+        let gray: Hsla = gpui::rgb(0x808080).into();
+        for color_space in [ColorSpace::Srgb, ColorSpace::Oklab] {
+            let image = render_midpoint(&mut renderer, gray, gray, color_space)?;
+            assert_pixel(&image, 32, 2, [128, 128, 128, 255]);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn headless_renderer_captures_each_requested_size() -> anyhow::Result<()> {
         let mut renderer = WgpuHeadlessRenderer::new()?;
         let mut scene = Scene::default();
