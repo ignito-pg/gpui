@@ -268,6 +268,69 @@ pub struct WgpuRenderer {
     needs_redraw: bool,
 }
 
+/// The format of a surface's textures, and the format GPUI draws into them with.
+///
+/// The shaders write sRGB-encoded colors, so they draw through a non-sRGB view, which stores
+/// them unchanged. An sRGB view would encode them a second time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SurfaceFormats {
+    texture: wgpu::TextureFormat,
+    view: wgpu::TextureFormat,
+}
+
+impl SurfaceFormats {
+    /// Picks the formats for a surface that supports `available` texture formats, preferring
+    /// 8-bit non-sRGB formats. When the surface supports only sRGB formats, the view is their
+    /// non-sRGB counterpart, if `view_formats_supported`.
+    fn choose(available: &[wgpu::TextureFormat], view_formats_supported: bool) -> Option<Self> {
+        let preferred = [
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ];
+        let non_srgb = preferred
+            .into_iter()
+            .find(|format| available.contains(format))
+            .or_else(|| {
+                available
+                    .iter()
+                    .copied()
+                    .find(|format| !format.has_srgb_suffix())
+            });
+        if let Some(format) = non_srgb {
+            return Some(Self {
+                texture: format,
+                view: format,
+            });
+        }
+        let texture = *available.first()?;
+        let view = if view_formats_supported {
+            texture.remove_srgb_suffix()
+        } else {
+            texture
+        };
+        Some(Self { texture, view })
+    }
+
+    fn of(config: &wgpu::SurfaceConfiguration) -> Self {
+        Self {
+            texture: config.format,
+            view: config
+                .view_formats
+                .first()
+                .copied()
+                .unwrap_or(config.format),
+        }
+    }
+
+    fn view_formats(self) -> Vec<wgpu::TextureFormat> {
+        if self.view == self.texture {
+            Vec::new()
+        } else {
+            vec![self.view]
+        }
+    }
+}
+
 impl WgpuRenderer {
     fn core(&self) -> Option<&WgpuRendererCore> {
         match &self.state {
@@ -395,28 +458,23 @@ impl WgpuRenderer {
         wgpu::CompositeAlphaMode,
     )> {
         let surface_caps = surface.get_capabilities(adapter);
-        let preferred_formats = [
-            wgpu::TextureFormat::Bgra8Unorm,
-            wgpu::TextureFormat::Rgba8Unorm,
-        ];
-        let surface_format = preferred_formats
-            .iter()
-            .find(|f| surface_caps.formats.contains(f))
-            .copied()
-            .or_else(|| {
-                surface_caps
-                    .formats
-                    .iter()
-                    .find(|format| !format.has_srgb_suffix())
-                    .copied()
-            })
-            .or_else(|| surface_caps.formats.first().copied())
+        let view_formats_supported = adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
+        let formats = SurfaceFormats::choose(&surface_caps.formats, view_formats_supported)
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "Surface reports no supported texture formats for adapter {:?}",
                     adapter.get_info().name
                 )
             })?;
+        if formats.view.has_srgb_suffix() {
+            warn!(
+                "Surface only supports sRGB formats and can't be drawn through a non-sRGB view; \
+                 colors will be too light"
+            );
+        }
 
         let pick_alpha_mode =
             |preferences: &[wgpu::CompositeAlphaMode]| -> anyhow::Result<wgpu::CompositeAlphaMode> {
@@ -466,7 +524,7 @@ impl WgpuRenderer {
 
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: surface_format,
+            format: formats.texture,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: clamped_width.max(1),
             height: clamped_height.max(1),
@@ -476,7 +534,7 @@ impl WgpuRenderer {
                 .unwrap_or(wgpu::PresentMode::Fifo),
             desired_maximum_frame_latency: 2,
             alpha_mode,
-            view_formats: vec![],
+            view_formats: formats.view_formats(),
         };
 
         Ok((surface_config, transparent_alpha_mode, opaque_alpha_mode))
@@ -499,7 +557,7 @@ impl WgpuRenderer {
             surface.configure(&context.device, &surface_config);
         }
 
-        let surface_format = surface_config.format;
+        let surface_format = SurfaceFormats::of(&surface_config).view;
         let alpha_mode = surface_config.alpha_mode;
         let max_texture_size = context.device.limits().max_texture_dimension_2d;
         let core = WgpuRendererCore::new(context, atlas.clone(), surface_format, alpha_mode);
@@ -1040,7 +1098,7 @@ impl WgpuRenderer {
             return;
         }
         self.surface_config.alpha_mode = new_alpha_mode;
-        let format = self.surface_config.format;
+        let format = SurfaceFormats::of(&self.surface_config).view;
 
         let Some(core) = self.core_mut() else {
             return;
@@ -1154,9 +1212,10 @@ impl WgpuRenderer {
             width: DevicePixels(frame.texture.width() as i32),
             height: DevicePixels(frame.texture.height() as i32),
         };
-        let frame_view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let frame_view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(SurfaceFormats::of(&self.surface_config).view),
+            ..Default::default()
+        });
         if let Err(error) =
             core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None)
         {
@@ -2150,7 +2209,7 @@ impl WgpuRenderer {
             }
         };
         if alpha_mode_changed {
-            core.rebuild_pipelines(self.surface_config.format, alpha_mode);
+            core.rebuild_pipelines(SurfaceFormats::of(&self.surface_config).view, alpha_mode);
         }
         surface.configure(&core.resources.device, &self.surface_config);
         self.state = RendererState::Ready { surface, core };
@@ -3288,6 +3347,65 @@ mod tests {
                 32.0_f32.to_bits(),
                 33.0_f32.to_bits(),
             ]
+        );
+    }
+
+    #[test]
+    fn surface_formats_prefer_8_bit_non_srgb_formats() {
+        use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgb10a2Unorm, Rgba8Unorm};
+
+        let chosen = SurfaceFormats::choose(&[Bgra8UnormSrgb, Rgb10a2Unorm, Rgba8Unorm], true);
+        assert_eq!(
+            chosen,
+            Some(SurfaceFormats {
+                texture: Rgba8Unorm,
+                view: Rgba8Unorm,
+            })
+        );
+        let chosen = SurfaceFormats::choose(&[Bgra8UnormSrgb, Rgb10a2Unorm], true);
+        assert_eq!(
+            chosen,
+            Some(SurfaceFormats {
+                texture: Rgb10a2Unorm,
+                view: Rgb10a2Unorm,
+            })
+        );
+        let chosen = SurfaceFormats::choose(&[Bgra8Unorm], false);
+        assert_eq!(chosen.map(SurfaceFormats::view_formats), Some(Vec::new()));
+        assert_eq!(SurfaceFormats::choose(&[], true), None);
+    }
+
+    #[test]
+    fn surface_formats_draw_to_srgb_only_surfaces_through_a_non_srgb_view() {
+        use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8UnormSrgb};
+
+        let chosen = SurfaceFormats::choose(&[Bgra8UnormSrgb, Rgba8UnormSrgb], true);
+        let expected = SurfaceFormats {
+            texture: Bgra8UnormSrgb,
+            view: Bgra8Unorm,
+        };
+        assert_eq!(chosen, Some(expected));
+
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: expected.texture,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            width: 1,
+            height: 1,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            view_formats: expected.view_formats(),
+        };
+        assert_eq!(SurfaceFormats::of(&config), expected);
+
+        let chosen = SurfaceFormats::choose(&[Bgra8UnormSrgb], false);
+        assert_eq!(
+            chosen,
+            Some(SurfaceFormats {
+                texture: Bgra8UnormSrgb,
+                view: Bgra8UnormSrgb,
+            })
         );
     }
 }
