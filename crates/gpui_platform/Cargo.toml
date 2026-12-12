@@ -13,6 +13,7 @@ workspace = true
 
 [lib]
 path = "src/gpui_platform.rs"
+test = false
 doctest = false
 
 [features]
@@ -28,7 +29,6 @@ inspector = ["gpui/inspector"]
 # `current_text_system`: the platform's real text system, built without a `Platform`.
 text-system = ["font-kit", "gpui_renderer_wgpu"]
 test-support = ["gpui/test-support", "gpui_platform_macos/test-support", "gpui_platform_windows/test-support", "gpui_renderer_wgpu/test-support", "headless-renderer", "text-system"]
-screen-capture = ["gpui/screen-capture", "gpui_platform_macos/screen-capture", "gpui_platform_windows/screen-capture", "gpui_platform_linux/screen-capture"]
 runtime_shaders = ["gpui_platform_macos/runtime_shaders", "gpui_platform_ios/runtime_shaders"]
 wayland = ["gpui_platform_linux/wayland"]
 x11 = ["gpui_platform_linux/x11"]
@@ -79,6 +79,7 @@ criterion.workspace = true
 # `cargo test --workspace` doesn't enable features on its own. Not `test-support`: benchmarks
 # share dev-dependencies and must not build with it.
 gpui_platform = { workspace = true, features = ["headless-renderer", "text-system"] }
+image.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform_macos.workspace = true

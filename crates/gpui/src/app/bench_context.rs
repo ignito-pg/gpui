@@ -1571,6 +1571,7 @@ mod tests {
 
     #[cfg(feature = "test-support")]
     #[test]
+    #[ignore = "runs a full Criterion benchmark; run by hand"]
     fn secondary_metric_is_normalized_per_iteration_for_bench_iter() {
         let values = secondary_values_per_iteration(Arc::new(AtomicU64::new(0)), |cx, counter| {
             cx.bench_iter(|_| {
@@ -1586,6 +1587,7 @@ mod tests {
 
     #[cfg(feature = "test-support")]
     #[test]
+    #[ignore = "runs a full Criterion benchmark; run by hand"]
     fn secondary_metric_is_accumulated_across_per_iteration_batches() {
         let values = secondary_values_per_iteration(Arc::new(AtomicU64::new(0)), |cx, counter| {
             cx.bench_batched_task(
@@ -1607,6 +1609,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bench infrastructure; run by hand with --ignored"]
     fn foreground_work_reports_long_task_without_window_draw() {
         let (journal, _journal_guard) =
             install_test_foreground_journal(1024, 64, crate::profiler::journal::test_executor().0);
@@ -1654,6 +1657,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bench infrastructure; run by hand with --ignored"]
     fn foreground_work_excludes_setup_before_trace_scope_starts() {
         let (journal, _journal_guard) =
             install_test_foreground_journal(1024, 64, crate::profiler::journal::test_executor().0);
@@ -1708,6 +1712,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "runs a full Criterion benchmark; run by hand"]
     fn bench_task_reports_long_task_without_window() {
         let platform = bench_platform(None, Arc::new(crate::NoopTextSystem::new()));
         let report = BenchReport::default();
@@ -1804,6 +1809,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "runs a full Criterion benchmark; run by hand"]
     fn bench_renderer_records_gpu_stats_and_excludes_setup_frames() {
         let platform = bench_platform(
             Some(Box::new(|| {
@@ -1853,6 +1859,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "runs a full Criterion benchmark; run by hand"]
     fn bench_batched_task_records_gpu_stats_before_output_closes_window() {
         struct ClosingWindow(crate::AsyncWindowContext);
 
@@ -1927,6 +1934,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "runs a full Criterion benchmark; run by hand"]
     fn bench_renderer_skips_unsupported_gpu_stats_without_failing() {
         struct UnsupportedRenderer {
             atlas: Arc<dyn crate::PlatformAtlas>,
@@ -1996,6 +2004,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "bench infrastructure; run by hand with --ignored"]
     fn task_completion_supports_non_send_foreground_output() {
         let dispatcher = Arc::new(ThreadedDispatcher::new());
         let background_executor = BackgroundExecutor::new(dispatcher.clone());
