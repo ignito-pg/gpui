@@ -693,12 +693,13 @@ impl ListState {
             let span_summary =
                 cursor.summary::<Count, ListItemSummary>(&Count(ix + 1), Bias::Right);
 
+            let goal_offset = goal_top - start_item_top;
             if span_summary.has_unknown_height {
                 scroll_top.item_ix = ix;
                 scroll_top.offset_in_item = px(0.);
-            } else if start_ix >= scroll_top.item_ix {
+            } else if (start_ix, goal_offset) > (scroll_top.item_ix, scroll_top.offset_in_item) {
                 scroll_top.item_ix = start_ix;
-                scroll_top.offset_in_item = goal_top - start_item_top;
+                scroll_top.offset_in_item = goal_offset;
             }
         } else {
             scroll_top.item_ix = ix;
@@ -3900,6 +3901,33 @@ mod test {
                 .copied(),
             Some((65, px(80.), px(100.))),
         );
+    }
+
+    #[gpui::test]
+    fn test_scroll_to_reveal_already_visible_item_keeps_scroll_offset(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+
+        let state = ListState::new(10, crate::ListAlignment::Top, px(0.));
+        let draw = |cx: &mut VisualTestContext| {
+            draw_list(&state, 55., |_| div().h(px(20.)).w_full().into_any(), cx);
+        };
+
+        draw(cx);
+        state.scroll_to(list_offset(0, 10.));
+        draw(cx);
+        assert_eq!(state.logical_scroll_top(), list_offset(0, 10.));
+
+        // Row 2 occupies [40, 60) inside the [10, 65) viewport, so revealing it
+        // must not scroll up to goal_top = 5.
+        state.scroll_to_reveal_item(2);
+        draw(cx);
+        assert_eq!(state.logical_scroll_top(), list_offset(0, 10.));
+
+        // Row 3 occupies [60, 80) and extends past the viewport bottom, so
+        // revealing it scrolls down minimally to 25px (row 1 + 5px).
+        state.scroll_to_reveal_item(3);
+        draw(cx);
+        assert_eq!(state.logical_scroll_top(), list_offset(1, 5.));
     }
 
     fn draw_list(
