@@ -663,7 +663,7 @@ impl ListState {
         state.set_scroll_anchor(Some(scroll_top));
     }
 
-    /// Scrolls until the item is fully visible.
+    /// Scrolls until the item is fully visible, pausing tail-following away from the end.
     pub fn scroll_to_reveal_item(&self, ix: usize) {
         let state = &mut *self.0.borrow_mut();
 
@@ -675,6 +675,7 @@ impl ListState {
             }));
             return;
         }
+        state.follow_state.stop_following();
         let scroll_top = state.logical_scroll_top();
         if scroll_top.item_ix == ix
             && let Some(PendingScroll::Reveal { .. }) =
@@ -1266,8 +1267,7 @@ impl StateInner {
         // If follow_tail mode is on but the user scrolled away
         // (is_following is false), check whether the current scroll
         // position has returned to the bottom.
-        if !provisional && self.follow_state.has_stopped_following() {
-            let padding = self.last_padding.unwrap_or_default();
+        if reached_end && !provisional && self.follow_state.has_stopped_following() {
             let total_height = self.items.summary().height + padding.top + padding.bottom;
             let scroll_offset = self.scroll_top(&scroll_top);
             if scroll_offset + available_height >= total_height - px(1.0) {
@@ -3943,6 +3943,31 @@ mod test {
             assert_eq!(painted[0].0, ix - 4);
             assert_eq!(painted.last().copied(), Some((ix, px(80.), px(100.))));
         }
+    }
+
+    #[gpui::test]
+    fn test_reveal_pauses_tail_following(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(100, crate::ListAlignment::Top, px(0.));
+        let draw = |cx: &mut VisualTestContext| {
+            draw_list(&state, 100., |_| div().h(px(20.)).w_full().into_any(), cx);
+        };
+        state.set_follow_mode(FollowMode::Tail);
+        draw(cx);
+        state.scroll_to_reveal_item(20);
+        draw(cx);
+        assert_eq!(state.logical_scroll_top(), list_offset(20, 0.));
+        assert!(!state.is_following_tail());
+        state.scroll_to_reveal_item(99);
+        draw(cx);
+        assert!(state.is_following_tail());
+
+        state.reset(100);
+        state.scroll_to_reveal_item(20);
+        draw(cx);
+        assert!(!state.is_following_tail());
+        draw(cx);
+        assert_eq!(state.logical_scroll_top(), list_offset(20, 0.));
     }
 
     fn draw_painted_list(
