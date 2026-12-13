@@ -130,14 +130,14 @@ impl DispatchPhase {
 
 struct WindowInvalidatorInner {
     #[cfg(feature = "profiler")]
-    pub window_id: WindowId,
-    pub dirty: bool,
-    pub draw_phase: DrawPhase,
-    pub dirty_views: FxHashSet<EntityId>,
-    pub update_count: usize,
+    window_id: WindowId,
+    dirty: bool,
+    draw_phase: DrawPhase,
+    dirty_views: FxHashSet<EntityId>,
+    update_count: usize,
     #[cfg(feature = "profiler")]
-    pub frame_dirty: FrameDirtyAccumulator,
-    pub platform_waker: Option<Rc<dyn Fn()>>,
+    frame_dirty: FrameDirtyAccumulator,
+    platform_waker: Option<Rc<dyn Fn()>>,
 }
 
 /// Per-frame invalidation bookkeeping, drained at draw time and emitted to the
@@ -327,11 +327,11 @@ pub(crate) struct WindowFocusEvent {
 }
 
 impl WindowFocusEvent {
-    pub fn is_focus_in(&self, focus_id: FocusId) -> bool {
+    pub(crate) fn is_focus_in(&self, focus_id: FocusId) -> bool {
         !self.previous_focus_path.contains(&focus_id) && self.current_focus_path.contains(&focus_id)
     }
 
-    pub fn is_focus_out(&self, focus_id: FocusId) -> bool {
+    pub(crate) fn is_focus_out(&self, focus_id: FocusId) -> bool {
         self.previous_focus_path.contains(&focus_id) && !self.current_focus_path.contains(&focus_id)
     }
 }
@@ -1609,7 +1609,7 @@ pub struct Window {
     scene_animation_interval: Rc<Cell<Option<Duration>>>,
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
-    pub(crate) input_rate_tracker: Rc<RefCell<InputRateTracker>>,
+    input_rate_tracker: Rc<RefCell<InputRateTracker>>,
     #[cfg(feature = "profiler")]
     pub(crate) window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
@@ -1648,7 +1648,7 @@ struct ModifierState {
 /// Tracks input event timestamps to determine if input is arriving at a high rate.
 /// Used for selective VRR (Variable Refresh Rate) optimization.
 #[derive(Clone, Debug)]
-pub(crate) struct InputRateTracker {
+struct InputRateTracker {
     timestamps: Vec<Instant>,
     window: Duration,
     inputs_per_second: u32,
@@ -1729,7 +1729,7 @@ impl Default for InputRateTracker {
 }
 
 impl InputRateTracker {
-    pub fn record_input(&mut self) {
+    fn record_input(&mut self) {
         let now = Instant::now();
         self.timestamps.push(now);
         self.prune_old_timestamps(now);
@@ -1740,7 +1740,7 @@ impl InputRateTracker {
         }
     }
 
-    pub fn is_high_rate(&self) -> bool {
+    fn is_high_rate(&self) -> bool {
         Instant::now() < self.sustain_until
     }
 
@@ -4084,6 +4084,29 @@ impl Window {
         value.max(px(0.)).scale(self.scale_factor())
     }
 
+    /// Scales `corner_radii` to device pixels. Radii that fit within `size` are clamped to fit
+    /// within `snapped_size`, since rounding the edges can make the painted quad smaller. Larger
+    /// radii are kept, as `paint_quad` allows radii to exceed the bounds.
+    #[inline]
+    fn snap_corner_radii(
+        &self,
+        corner_radii: Corners<Pixels>,
+        size: Size<Pixels>,
+        snapped_size: Size<ScaledPixels>,
+    ) -> Corners<ScaledPixels> {
+        let scale_factor = self.scale_factor();
+        let max = size.width.min(size.height) / 2.;
+        let snapped_max = snapped_size.width.min(snapped_size.height) / 2.;
+        corner_radii.map(|radius| {
+            let scaled = radius.scale(scale_factor);
+            if *radius <= max {
+                scaled.min(snapped_max)
+            } else {
+                scaled
+            }
+        })
+    }
+
     #[inline]
     fn snap_border_widths(&self, edges: Edges<Pixels>) -> Edges<ScaledPixels> {
         edges.map(|e| self.snap_stroke(*e))
@@ -5543,19 +5566,23 @@ impl Window {
     /// Note that the `quad.corner_radii` are allowed to exceed the bounds, creating sharp corners
     /// where the circular arcs meet. This will not display well when combined with dashed borders.
     /// Use `Corners::clamp_radii_for_quad_size` if the radii should fit within the bounds.
+    /// Radii that fit within the bounds also fit within the painted quad after its edges are
+    /// rounded to device pixels.
     pub fn paint_quad(&mut self, quad: PaintQuad) {
         self.invalidator.debug_assert_paint();
 
         let opacity = self.element_opacity();
         let snapped_bounds = self.snap_bounds(quad.bounds);
         let snapped_border_widths = self.snap_border_widths(quad.border_widths);
+        let corner_radii =
+            self.snap_corner_radii(quad.corner_radii, quad.bounds.size, snapped_bounds.size);
         let quad = Quad {
             order: 0,
             bounds: snapped_bounds,
             content_mask: self.snapped_content_mask(),
             background: quad.background.opacity(opacity),
             border_color: quad.border_color.opacity(opacity),
-            corner_radii: quad.corner_radii.scale(self.scale_factor()),
+            corner_radii,
             border_widths: snapped_border_widths,
             border_style: quad.border_style,
         };
@@ -6090,8 +6117,8 @@ impl Window {
 
         let content_mask = self.snapped_content_mask();
         let corner_radii = corner_radii
-            .clamp_radii_for_quad_size(visible_bounds.size)
-            .scale(self.scale_factor());
+            .scale(self.scale_factor())
+            .clamp_radii_for_quad_size(visible_bounds_snapped.size);
         let opacity = self.element_opacity();
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
@@ -11609,6 +11636,62 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn test_clamped_quad_radii_fit_snapped_bounds(cx: &mut TestAppContext) {
+        test_paint_at_scales(cx, |window| {
+            window.next_frame.scene.clear();
+            for (offset, size) in [
+                (px(0.), size(px(17.), px(17.))),
+                (px(0.3), size(px(17.), px(17.))),
+                (px(0.1), size(px(9.3), px(9.3))),
+                (px(0.6), size(px(13.), px(13.))),
+                (px(0.2), size(px(17.3), px(40.))),
+                (px(0.45), size(px(40.), px(11.1))),
+            ] {
+                let bounds = Bounds::new(point(offset, offset), size);
+                let corner_radii = Corners::all(px(100.)).clamp_radii_for_quad_size(bounds.size);
+                window.paint_quad(crate::fill(bounds, crate::red()).corner_radii(corner_radii));
+                window.paint_quad(
+                    crate::outline(bounds, crate::blue(), Default::default())
+                        .corner_radii(corner_radii),
+                );
+            }
+            let quads = &window.next_frame.scene.quads;
+            assert!(!quads.is_empty());
+            for quad in quads {
+                assert_eq!(
+                    quad.corner_radii,
+                    quad.corner_radii
+                        .clamp_radii_for_quad_size(quad.bounds.size),
+                    "scale={}, bounds={:?}",
+                    window.scale_factor(),
+                    quad.bounds,
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn test_unclamped_quad_radii_are_kept(cx: &mut TestAppContext) {
+        test_paint_at_scales(cx, |window| {
+            window.next_frame.scene.clear();
+            let bounds = Bounds::new(point(px(0.3), px(0.3)), size(px(17.), px(17.)));
+            window.paint_quad(crate::fill(bounds, crate::red()).corner_radii(px(12.)));
+            let expected = Corners::all(px(12.)).scale(window.scale_factor());
+            let rounded = window
+                .next_frame
+                .scene
+                .quads
+                .iter()
+                .filter(|quad| quad.corner_radii != Corners::default())
+                .collect::<Vec<_>>();
+            assert!(!rounded.is_empty());
+            for quad in rounded {
+                assert_eq!(quad.corner_radii, expected);
+            }
+        });
+    }
+
     struct PaintTestView(Rc<dyn Fn(&mut Window)>);
 
     impl Render for PaintTestView {
@@ -11914,6 +11997,7 @@ mod tests {
                         position: point(px(x), px(0.)),
                         predicted_position: None,
                         force: None,
+                        timestamp: None,
                     }
                     .to_platform_input(),
                     cx,

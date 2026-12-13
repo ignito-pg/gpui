@@ -23,7 +23,7 @@ use std::{
 ///
 /// This allows GPUI to use the gpui_scheduler crate's executor types with the platform's
 /// native dispatch mechanisms (e.g., Grand Central Dispatch on macOS).
-pub struct PlatformScheduler {
+pub(crate) struct PlatformScheduler {
     dispatcher: Arc<dyn PlatformDispatcher>,
     clock: Arc<PlatformClock>,
     next_session_id: AtomicU16,
@@ -32,7 +32,7 @@ pub struct PlatformScheduler {
 }
 
 impl PlatformScheduler {
-    pub fn new(dispatcher: Arc<dyn PlatformDispatcher>) -> Self {
+    pub(crate) fn new(dispatcher: Arc<dyn PlatformDispatcher>) -> Self {
         Self {
             dispatcher: dispatcher.clone(),
             clock: Arc::new(PlatformClock { dispatcher }),
@@ -42,14 +42,8 @@ impl PlatformScheduler {
         }
     }
 
-    pub fn foreground_executor(self: &Arc<Self>) -> LocalExecutor {
-        let session_id = self.next_session_id();
-        let scheduler = Arc::downgrade(self);
-        LocalExecutor::new(session_id, self.clone(), move |runnable| {
-            if let Some(scheduler) = scheduler.upgrade() {
-                scheduler.schedule_local(session_id, runnable);
-            }
-        })
+    pub(crate) fn foreground_executor(self: &Arc<Self>) -> LocalExecutor {
+        LocalExecutor::for_session(self.clone(), self.next_session_id())
     }
 
     fn next_session_id(&self) -> SessionId {
@@ -229,6 +223,16 @@ mod tests {
         fn spawn_realtime(&self, _f: Box<dyn FnOnce() + Send>) {
             panic!("SmokeDispatcher does not implement realtime");
         }
+    }
+
+    #[test]
+    fn platform_executors_share_scheduler() {
+        let foreground = crate::ForegroundExecutor::new(Arc::new(SmokeDispatcher));
+        let background = foreground.background_executor();
+        assert!(Arc::ptr_eq(
+            foreground.scheduler(),
+            background.scheduler_executor().scheduler(),
+        ));
     }
 
     #[test]

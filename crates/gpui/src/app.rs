@@ -932,7 +932,7 @@ pub(crate) enum GpuiMode {
 
 impl GpuiMode {
     #[cfg(any(test, feature = "test-support"))]
-    pub fn test() -> Self {
+    fn test() -> Self {
         GpuiMode::Test {
             skip_drawing: false,
         }
@@ -1087,8 +1087,8 @@ impl App {
         asset_source: Arc<dyn AssetSource>,
         http_client: Arc<dyn HttpClient>,
     ) -> Rc<AppCell> {
-        let background_executor = platform.background_executor();
         let foreground_executor = platform.foreground_executor();
+        let background_executor = foreground_executor.background_executor();
         assert!(
             background_executor.is_main_thread(),
             "must construct App on main thread"
