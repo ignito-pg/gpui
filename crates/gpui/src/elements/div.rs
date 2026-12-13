@@ -815,8 +815,11 @@ pub trait InteractiveElement: Sized {
         self
     }
 
-    /// Set whether keyboard tab navigation can reach this stateful, focusable element.
-    /// A skipped element keeps its position for navigation when focused programmatically.
+    /// Sets whether Tab can reach this stateful, focusable element.
+    ///
+    /// A skipped element keeps its position in the tab order. For example, you can
+    /// focus a skipped tab group container programmatically and call
+    /// [`Window::focus_next`] to move focus to the first tab stop inside it.
     ///
     /// For an element using [`Self::track_focus`], use [`FocusHandle::tab_stop`].
     fn tab_stop(mut self, tab_stop: bool) -> Self {
@@ -824,11 +827,12 @@ pub trait InteractiveElement: Sized {
         self
     }
 
-    /// Set the tab order and enable tab navigation for this stateful element.
+    /// Sets the tab index and makes this stateful element a tab stop unless it
+    /// tracks a focus handle.
     ///
-    /// For an element using [`Self::track_focus`], set the element's index with
-    /// [`FocusHandle::tab_index`]. This method still sets the group's index when
-    /// paired with [`Self::tab_group`].
+    /// With [`Self::track_focus`], use [`FocusHandle::tab_index`] to set the
+    /// index and [`FocusHandle::tab_stop`] to enable tab navigation. This method
+    /// still sets the group's index when paired with [`Self::tab_group`].
     fn tab_index(mut self, index: isize) -> Self {
         self.interactivity().focusable = true;
         self.interactivity().tab_index = Some(index);
@@ -5997,7 +6001,11 @@ mod tests {
                 _window: &mut Window,
                 _cx: &mut Context<Self>,
             ) -> impl IntoElement {
-                div().children(self.0.iter().map(|handle| div().track_focus(handle)))
+                let [second, skipped, first] = &self.0;
+                div()
+                    .child(div().id("second").track_focus(second).tab_index(0))
+                    .child(div().id("skipped").track_focus(skipped).tab_stop(true))
+                    .child(div().id("first").track_focus(first).tab_index(2))
             }
         }
 
