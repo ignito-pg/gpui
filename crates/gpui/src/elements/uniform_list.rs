@@ -283,7 +283,7 @@ impl UniformListScrollHandle {
 
     /// Scroll to the bottom of the list.
     pub fn scroll_to_bottom(&self) {
-        self.scroll_to_item(SCROLL_TO_BOTTOM, ScrollStrategy::Bottom);
+        self.scroll_to_item_strict(SCROLL_TO_BOTTOM, ScrollStrategy::Bottom);
     }
 }
 

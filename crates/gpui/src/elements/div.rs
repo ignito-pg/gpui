@@ -7047,6 +7047,23 @@ mod tests {
                     Some(true),
                     "scale_factor={scale_factor}"
                 );
+
+                // Starting just shy of the rounded maximum (where the last row
+                // already appears within the unrounded viewport) must still reach
+                // the authoritative end.
+                let max_y = handle.0.borrow().base_handle.max_offset().y;
+                handle
+                    .0
+                    .borrow()
+                    .base_handle
+                    .set_offset(point(px(0.), -(max_y - px(0.005))));
+                handle.scroll_to_bottom();
+                window.draw(cx).clear(cx);
+                assert_eq!(
+                    handle.is_scrolled_to_end(),
+                    Some(true),
+                    "near-end scale_factor={scale_factor}"
+                );
             });
         }
     }
