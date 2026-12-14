@@ -1248,31 +1248,37 @@ impl Frame {
         hit_test
     }
 
-    fn resolve_native_view_hitboxes(&mut self) {
+    fn prepare_hitboxes(&mut self, order: &[usize], prepainted: usize, deferred: Range<usize>) {
+        // Prompts, drags and tooltips prepaint after the deferred rounds. Only
+        // draws visited in those rounds have ranges in this frame's buffers.
+        let draws = &self.deferred_draws[..prepainted];
+        let ranges = order
+            .iter()
+            .filter_map(|&ix| draws.get(ix).map(|draw| &draw.prepaint_range));
+        if !self.deferred_hitbox_range.is_empty() {
+            self.deferred_hitbox_order.extend(
+                ranges
+                    .clone()
+                    .map(|range| range.start.hitboxes_index..range.end.hitboxes_index)
+                    .filter(|range| !range.is_empty()),
+            );
+        }
         if self.native_view_hitboxes.is_empty() {
             return;
         }
-        let mut order: SmallVec<[usize; 4]> = (0..self.native_view_hitboxes.len()).collect();
-        if !self.deferred_hitbox_order.is_empty() && order.len() > 1 {
-            let range = &self.deferred_hitbox_range;
-            order.sort_by_key(|&ix| {
-                let h = self.native_view_hitboxes[ix].1;
-                let rank = self
-                    .deferred_hitbox_order
-                    .iter()
-                    .position(|r| r.contains(&h))
-                    .map_or(if h < range.start { 0 } else { usize::MAX }, |i| i + 1);
-                (rank, h)
-            });
-        }
-        let mut seen = SmallVec::<[NativeViewId; 4]>::new();
-        for ix in order {
-            let (id, hitbox_ix) = self.native_view_hitboxes[ix];
-            self.hitboxes[hitbox_ix].behavior = if seen.contains(&id) {
-                HitboxBehavior::Normal
-            } else {
-                seen.push(id);
+        let nested = ranges.flat_map(|range| {
+            range.start.native_view_hitboxes_index..range.end.native_view_hitboxes_index
+        });
+        let mut seen = FxHashSet::default();
+        for ix in (0..deferred.start)
+            .chain(nested)
+            .chain(deferred.end..self.native_view_hitboxes.len())
+        {
+            let (id, index) = self.native_view_hitboxes[ix];
+            self.hitboxes[index].behavior = if seen.insert(id) {
                 HitboxBehavior::BlockMouse
+            } else {
+                HitboxBehavior::Normal
             };
         }
     }
@@ -4440,14 +4446,15 @@ impl Window {
         // after scene finish, the kept scene copy decides event delivery.
         let frame = &mut self.next_frame;
         let mut changed = false;
-        for &(id, ix) in &frame.native_view_hitboxes {
+        let kept: FxHashSet<_> = frame
+            .scene
+            .native_views
+            .iter()
+            .map(|p| p.hitbox_id)
+            .collect();
+        for &(_, ix) in &frame.native_view_hitboxes {
             let hitbox = &mut frame.hitboxes[ix];
-            let kept = frame
-                .scene
-                .native_views
-                .iter()
-                .any(|p| p.id == id && p.hitbox_id == hitbox.id);
-            let behavior = if kept {
+            let behavior = if kept.contains(&hitbox.id) {
                 HitboxBehavior::BlockMouse
             } else {
                 HitboxBehavior::Normal
@@ -4670,7 +4677,10 @@ impl Window {
         #[cfg(any(feature = "inspector", debug_assertions))]
         let inspector_element = self.prepaint_inspector(_inspector_width, cx);
 
+        let native_start = self.next_frame.native_view_hitboxes.len();
         self.prepaint_deferred_draws(cx);
+        let deferred_native_views = native_start..self.next_frame.native_view_hitboxes.len();
+        let prepainted_count = self.next_frame.deferred_draws.len();
 
         let mut prompt_element = None;
         let mut active_drag_element = None;
@@ -4695,7 +4705,9 @@ impl Window {
             tooltip_element = self.prepaint_tooltip(cx);
         }
 
-        self.next_frame.resolve_native_view_hitboxes();
+        let order = self.deferred_draw_traversal_order();
+        self.next_frame
+            .prepare_hitboxes(&order, prepainted_count, deferred_native_views);
         self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
 
         // Now actually paint the elements.
@@ -4707,7 +4719,7 @@ impl Window {
         #[cfg(any(feature = "inspector", debug_assertions))]
         self.paint_inspector(inspector_element, cx);
 
-        self.paint_deferred_draws(cx);
+        self.paint_deferred_draws(order, cx);
 
         if let Some(mut prompt_element) = prompt_element {
             prompt_element.paint(self, cx);
@@ -4912,24 +4924,12 @@ impl Window {
         // Nested draws are prepainted a round at a time. Record their hitbox
         // ranges in paint order because cached views index the original buffer.
         if depth > 1 {
-            let deferred_hitboxes_end = self.next_frame.hitboxes.len();
-            if deferred_hitboxes_start < deferred_hitboxes_end {
-                self.next_frame.deferred_hitbox_range =
-                    deferred_hitboxes_start..deferred_hitboxes_end;
-                for deferred_draw_ix in self.deferred_draw_traversal_order() {
-                    let prepaint_range =
-                        &self.next_frame.deferred_draws[deferred_draw_ix].prepaint_range;
-                    let hitbox_range =
-                        prepaint_range.start.hitboxes_index..prepaint_range.end.hitboxes_index;
-                    if !hitbox_range.is_empty() {
-                        self.next_frame.deferred_hitbox_order.push(hitbox_range);
-                    }
-                }
-            }
+            self.next_frame.deferred_hitbox_range =
+                deferred_hitboxes_start..self.next_frame.hitboxes.len();
         }
     }
 
-    fn paint_deferred_draws(&mut self, cx: &mut App) {
+    fn paint_deferred_draws(&mut self, traversal_order: SmallVec<[usize; 8]>, cx: &mut App) {
         assert_eq!(self.element_id_stack.len(), 0);
 
         // Paint all deferred draws in priority order.
@@ -4938,7 +4938,6 @@ impl Window {
             return;
         }
 
-        let traversal_order = self.deferred_draw_traversal_order();
         let mut deferred_draws = mem::take(&mut self.next_frame.deferred_draws);
         for deferred_draw_ix in traversal_order {
             let deferred_draw = &mut deferred_draws[deferred_draw_ix];
