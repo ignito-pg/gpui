@@ -1116,7 +1116,7 @@ pub(crate) struct PrepaintStateIndex {
 struct PrepaintCheckpoint {
     index: PrepaintStateIndex,
     focus: Option<FocusId>,
-    tab_reveal_generation: Option<usize>,
+    tab_reveal: Option<crate::TabReveal>,
     a11y: Option<a11y::A11yCheckpoint>,
 }
 
@@ -1125,7 +1125,7 @@ impl PrepaintCheckpoint {
         Self {
             index: window.prepaint_index(),
             focus: window.next_frame.focus,
-            tab_reveal_generation: window.tab_reveal.as_ref().map(|reveal| reveal.generation),
+            tab_reveal: window.tab_reveal.clone(),
             a11y: window
                 .a11y
                 .is_active()
@@ -1137,7 +1137,7 @@ impl PrepaintCheckpoint {
         let Self {
             index,
             focus,
-            tab_reveal_generation,
+            tab_reveal,
             a11y,
         } = self;
         if let Some(checkpoint) = a11y {
@@ -1161,11 +1161,8 @@ impl PrepaintCheckpoint {
         } = index;
         let frame = &mut window.next_frame;
         // A list may discard the item that registered focus and prepaint it again.
-        if let Some(before) = tab_reveal_generation
-            && let Some(reveal) = &mut window.tab_reveal
-            && (focus != frame.focus || reveal.generation != before)
-        {
-            reveal.rollback_to(before);
+        if window.tab_reveal.is_some() {
+            window.tab_reveal = tab_reveal;
         }
         frame.focus = focus;
         frame.hitboxes.truncate(hitboxes_index);

@@ -2619,8 +2619,7 @@ impl Interactivity {
         _cx: &mut App,
     ) -> Point<Pixels> {
         fn round_to_two_decimals(pixels: Pixels) -> Pixels {
-            const ROUNDING_FACTOR: f32 = 100.0;
-            (pixels * ROUNDING_FACTOR).round() / ROUNDING_FACTOR
+            round_scroll_max(pixels)
         }
 
         if let Some(scroll_offset) = self.scroll_offset.as_ref() {
@@ -4411,7 +4410,7 @@ where
 
 /// A single Tab traversal. Keep the adjustments separate from widget autoscroll
 /// requests and commit them only after all nested prepaint transactions succeed.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct TabReveal {
     bounds: Option<Bounds<Pixels>>,
     pub(crate) generation: usize,
@@ -4426,12 +4425,6 @@ impl TabReveal {
     }
 
     fn clear_match(&mut self) {
-        self.bounds = None;
-        self.offsets.clear();
-    }
-
-    pub(crate) fn rollback_to(&mut self, generation: usize) {
-        self.generation = generation;
         self.bounds = None;
         self.offsets.clear();
     }
@@ -4463,6 +4456,11 @@ impl TabReveal {
         }
         changed
     }
+}
+
+pub(crate) fn round_scroll_max(pixels: Pixels) -> Pixels {
+    const ROUNDING_FACTOR: f32 = 100.0;
+    (pixels * ROUNDING_FACTOR).round() / ROUNDING_FACTOR
 }
 
 pub(crate) fn snap_border_widths(style: &Style, window: &Window) -> crate::Edges<Pixels> {
@@ -6930,6 +6928,72 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tab_reveal_preserves_prior_match_when_list_rolls_back(cx: &mut TestAppContext) {
+        let first = ScrollHandle::new();
+        let state = crate::ListState::new(10, crate::ListAlignment::Top, px(0.));
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let first = first.clone();
+            let state = state.clone();
+            let shared = cx.focus_handle().tab_stop(true);
+            TabScene(move || {
+                let shared_in_list = shared.clone();
+                div()
+                    .child(
+                        div()
+                            .id("first")
+                            .size(px(100.))
+                            .overflow_y_scroll()
+                            .track_scroll(&first)
+                            .child(div().h(px(200.)))
+                            .child(div().size(px(20.)).track_focus(&shared)),
+                    )
+                    .child(
+                        crate::list(state.clone(), move |ix, _, _| {
+                            let row = div().id(("row", ix)).h(px(40.)).w_full();
+                            if ix == 2 {
+                                // Request autoscroll above the viewport so the list
+                                // rolls back and scrolls up to item 0, omitting item 2
+                                // on the retry.
+                                return row
+                                    .track_focus(&shared_in_list)
+                                    .child(
+                                        canvas(
+                                            |bounds, window, _| {
+                                                let above = Bounds::new(
+                                                    bounds.origin - point(px(0.), px(90.)),
+                                                    size(px(10.), px(10.)),
+                                                );
+                                                window.request_autoscroll(above);
+                                            },
+                                            |_, _, _, _| {},
+                                        )
+                                        .size_full(),
+                                    )
+                                    .into_any();
+                            }
+                            row.into_any()
+                        })
+                        .size(px(60.)),
+                    )
+            })
+        });
+        cx.update(|window, cx| {
+            state.scroll_to(crate::ListOffset {
+                item_ix: 2,
+                offset_in_item: px(0.),
+            });
+            window.draw(cx).clear(cx);
+            state.scroll_to(crate::ListOffset {
+                item_ix: 2,
+                offset_in_item: px(10.),
+            });
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(first.offset().y, px(-120.));
+        });
+    }
+
+    #[gpui::test]
     fn uniform_list_fractional_border_reaches_end(cx: &mut TestAppContext) {
         let handle = crate::UniformListScrollHandle::new();
         let (_, cx) = cx.add_window_view(|_, _| {
@@ -6941,16 +7005,25 @@ mod tests {
                     })
                     .size(px(100.))
                     .border(px(0.5))
+                    .py(px(0.75))
                     .track_scroll(&handle),
                 )
             })
         });
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            handle.scroll_to_bottom();
-            window.draw(cx).clear(cx);
-            assert_eq!(handle.is_scrolled_to_end(), Some(true));
-        });
+        for scale_factor in [1.0, 1.25, 1.5, 2.0] {
+            cx.simulate_scale_factor_change(scale_factor);
+            cx.update(|window, cx| {
+                handle.0.borrow().base_handle.set_offset(Point::default());
+                window.draw(cx).clear(cx);
+                handle.scroll_to_bottom();
+                window.draw(cx).clear(cx);
+                assert_eq!(
+                    handle.is_scrolled_to_end(),
+                    Some(true),
+                    "scale_factor={scale_factor}"
+                );
+            });
+        }
     }
 
     #[gpui::test]
