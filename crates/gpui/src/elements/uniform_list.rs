@@ -437,10 +437,16 @@ impl Element for UniformList {
                     let content_height = item_height * self.item_count;
 
                     let is_scrolled_vertically = !scroll_offset.y.is_zero();
-                    let max_scroll_y = crate::elements::div::round_scroll_max(
-                        content_height - padded_bounds.size.height,
-                    )
-                    .max(Pixels::ZERO);
+                    let max_scroll_y = self
+                        .scroll_handle
+                        .as_ref()
+                        .map(|handle| handle.0.borrow().base_handle.max_offset().y)
+                        .unwrap_or_else(|| {
+                            crate::elements::div::round_scroll_max(
+                                content_height - padded_bounds.size.height,
+                            )
+                            .max(Pixels::ZERO)
+                        });
                     let max_scroll_offset = -max_scroll_y;
 
                     if is_scrolled_vertically && scroll_offset.y < max_scroll_offset {
@@ -507,11 +513,13 @@ impl Element for UniformList {
                                         -target_scroll_top.clamp(Pixels::ZERO, max_scroll_y);
                                 }
                                 ScrollStrategy::Bottom => {
-                                    updated_scroll_offset.y =
-                                        -crate::elements::div::round_scroll_max(
-                                            item_bottom - bottom,
-                                        )
-                                        .clamp(Pixels::ZERO, max_scroll_y);
+                                    updated_scroll_offset.y = if item_index == self.item_count - 1
+                                        && offset == 0
+                                    {
+                                        -max_scroll_y
+                                    } else {
+                                        -(item_bottom - bottom).clamp(Pixels::ZERO, max_scroll_y)
+                                    };
                                 }
                                 ScrollStrategy::Nearest => {
                                     // Nearest, but the item is visible -> no scroll is required

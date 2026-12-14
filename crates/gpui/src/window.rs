@@ -1160,6 +1160,9 @@ impl PrepaintCheckpoint {
             line_layout_index,
         } = index;
         let frame = &mut window.next_frame;
+        // `next_frame_callbacks` are intentionally preserved across rollback so
+        // one-shot initializers (e.g. `use_keyed_state`) are not lost; note that
+        // unconditional prepaint registrations may run for both passes.
         // A list may discard the item that registered focus and prepaint it again.
         if window.tab_reveal.is_some() {
             window.tab_reveal = tab_reveal;

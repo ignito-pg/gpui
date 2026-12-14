@@ -4730,10 +4730,35 @@ impl ScrollHandle {
             Some(bounds) => {
                 let mut scroll_offset = state.offset.borrow_mut();
 
-                let target = bounds + *scroll_offset;
-                *scroll_offset += scroll_to_reveal(target, state.bounds, state.overflow);
-                if let ScrollStrategy::Top = active_item.strategy {
-                    scroll_offset.y = state.bounds.top() - bounds.top();
+                match active_item.strategy {
+                    ScrollStrategy::FirstVisible => {
+                        if state.overflow.y == Overflow::Scroll {
+                            let child_height = bounds.size.height;
+                            let viewport_height = state.bounds.size.height;
+                            if child_height > viewport_height {
+                                scroll_offset.y = state.bounds.top() - bounds.top();
+                            } else if bounds.top() + scroll_offset.y < state.bounds.top() {
+                                scroll_offset.y = state.bounds.top() - bounds.top();
+                            } else if bounds.bottom() + scroll_offset.y > state.bounds.bottom() {
+                                scroll_offset.y = state.bounds.bottom() - bounds.bottom();
+                            }
+                        }
+                    }
+                    ScrollStrategy::Top => {
+                        scroll_offset.y = state.bounds.top() - bounds.top();
+                    }
+                }
+
+                if state.overflow.x == Overflow::Scroll {
+                    let child_width = bounds.size.width;
+                    let viewport_width = state.bounds.size.width;
+                    if child_width > viewport_width {
+                        scroll_offset.x = state.bounds.left() - bounds.left();
+                    } else if bounds.left() + scroll_offset.x < state.bounds.left() {
+                        scroll_offset.x = state.bounds.left() - bounds.left();
+                    } else if bounds.right() + scroll_offset.x > state.bounds.right() {
+                        scroll_offset.x = state.bounds.right() - bounds.right();
+                    }
                 }
                 None
             }
@@ -7000,7 +7025,7 @@ mod tests {
             let handle = handle.clone();
             TabScene(move || {
                 div().child(
-                    crate::uniform_list("list", 10, |range, _, _| {
+                    crate::uniform_list("list", 2500, |range, _, _| {
                         range.map(|ix| div().id(ix).h(px(20.)).w_full()).collect()
                     })
                     .size(px(100.))
