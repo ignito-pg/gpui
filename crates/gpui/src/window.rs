@@ -1067,6 +1067,8 @@ struct PrepaintedRoots {
     deferred_native_views: Range<usize>,
     prepainted_count: usize,
     #[cfg(feature = "profiler")]
+    request_layout: Duration,
+    #[cfg(feature = "profiler")]
     prepaint_start: Instant,
 }
 
@@ -1114,7 +1116,7 @@ pub(crate) struct PrepaintStateIndex {
 struct PrepaintCheckpoint {
     index: PrepaintStateIndex,
     focus: Option<FocusId>,
-    next_frame_callbacks: usize,
+    tab_reveal_generation: Option<usize>,
     a11y: Option<a11y::A11yCheckpoint>,
 }
 
@@ -1123,7 +1125,7 @@ impl PrepaintCheckpoint {
         Self {
             index: window.prepaint_index(),
             focus: window.next_frame.focus,
-            next_frame_callbacks: window.next_frame_callbacks.borrow().len(),
+            tab_reveal_generation: window.tab_reveal.as_ref().map(|reveal| reveal.generation),
             a11y: window
                 .a11y
                 .is_active()
@@ -1135,7 +1137,7 @@ impl PrepaintCheckpoint {
         let Self {
             index,
             focus,
-            next_frame_callbacks,
+            tab_reveal_generation,
             a11y,
         } = self;
         if let Some(checkpoint) = a11y {
@@ -1158,15 +1160,12 @@ impl PrepaintCheckpoint {
             line_layout_index,
         } = index;
         let frame = &mut window.next_frame;
-        window
-            .next_frame_callbacks
-            .borrow_mut()
-            .truncate(next_frame_callbacks);
         // A list may discard the item that registered focus and prepaint it again.
-        if focus != frame.focus
+        if let Some(before) = tab_reveal_generation
             && let Some(reveal) = &mut window.tab_reveal
+            && (focus != frame.focus || reveal.generation != before)
         {
-            *reveal = Default::default();
+            reveal.rollback_to(before);
         }
         frame.focus = focus;
         frame.hitboxes.truncate(hitboxes_index);
@@ -4753,6 +4752,8 @@ impl Window {
         // stretches to fill the viewport unless explicitly sized, window roots
         // fill the window when their size is `auto`.
         let scale_factor = self.scale_factor();
+        #[cfg(feature = "profiler")]
+        let request_layout_start = self.window_profiler.now();
         let mut root_element = self.root.as_ref().unwrap().clone().into_any_element();
         let root_layout_id = root_element.request_layout(self, cx);
         #[cfg(feature = "profiler")]
@@ -4799,6 +4800,8 @@ impl Window {
             deferred_native_views,
             prepainted_count,
             #[cfg(feature = "profiler")]
+            request_layout: prepaint_start.duration_since(request_layout_start),
+            #[cfg(feature = "profiler")]
             prepaint_start,
         }
     }
@@ -4811,7 +4814,9 @@ impl Window {
         }
 
         #[cfg(feature = "profiler")]
-        let request_layout_start = self.window_profiler.now();
+        let mut retry_request_layout = Duration::ZERO;
+        #[cfg(feature = "profiler")]
+        let mut retry_prepaint = Duration::ZERO;
         let mut roots = if self.tab_reveal.is_some() {
             // Focus changes refresh cached views. Both passes need fresh elements:
             // prepaint can consume children and one-shot callbacks.
@@ -4823,12 +4828,26 @@ impl Window {
                     .take()
                     .is_some_and(crate::TabReveal::apply)
                 {
+                    #[cfg(feature = "profiler")]
+                    {
+                        retry_request_layout = roots.request_layout;
+                        retry_prepaint = window
+                            .window_profiler
+                            .now()
+                            .duration_since(roots.prepaint_start);
+                    }
                     Err(())
                 } else {
                     Ok(roots)
                 }
             })
             .unwrap_or_else(|()| {
+                // Return pass-1 element states to `rendered_frame` so pass 2 picks up
+                // persistent scroll/view state it still renders, while anything omitted
+                // on retry (including discarded cached-view ranges) is dropped at finish.
+                self.rendered_frame
+                    .element_states
+                    .extend(self.next_frame.element_states.drain());
                 // Deferred draws can leave their parent active in the dispatch tree.
                 self.next_frame.dispatch_tree.clear();
                 self.next_frame.deferred_hitbox_range = 0..0;
@@ -4875,8 +4894,8 @@ impl Window {
         #[cfg(feature = "profiler")]
         self.window_profiler
             .record_draw_phases(profiler::DrawPhases {
-                request_layout: roots.prepaint_start.duration_since(request_layout_start),
-                prepaint: paint_start.duration_since(roots.prepaint_start),
+                request_layout: retry_request_layout + roots.request_layout,
+                prepaint: retry_prepaint + paint_start.duration_since(roots.prepaint_start),
                 paint: self.window_profiler.now().duration_since(paint_start),
             });
 

@@ -2104,7 +2104,8 @@ impl Element for Div {
         if let Some(handle) = self.interactivity.scroll_anchor.as_ref() {
             *handle.last_origin.borrow_mut() = bounds.origin - window.element_offset();
         }
-        let content_size = if request_layout.child_layout_ids.is_empty() {
+        let is_empty = request_layout.child_layout_ids.is_empty();
+        let content_size = if is_empty {
             if let Some(handle) = &self.interactivity.tracked_scroll_handle {
                 handle.0.borrow_mut().child_bounds = ChildBounds::default();
             }
@@ -2146,10 +2147,9 @@ impl Element for Div {
                     return hitbox;
                 }
 
-                // Only react to focus discovered in these children. A sibling may
-                // already have prepainted the tab stop, in any prepaint order.
-                let looking_for_focus =
-                    window.tab_reveal.is_some() && window.next_frame.focus.is_none();
+                // Only react to focus discovered in these children, matching
+                // the dispatch tree's last-match-wins behavior for shared handles.
+                let reveal_generation = window.tab_reveal.as_ref().map(|reveal| reveal.generation);
                 window.with_image_cache(image_cache, |window| {
                     window.with_element_offset(scroll_offset, |window| {
                         if let Some(order_fn) = &self.prepaint_order_fn {
@@ -2171,9 +2171,12 @@ impl Element for Div {
                     }
                 });
 
-                if looking_for_focus && window.next_frame.focus.is_some() {
+                if let Some(before) = reveal_generation
+                    && let Some(reveal) = &mut window.tab_reveal
+                    && reveal.generation != before
+                {
                     if style.visibility == Visibility::Hidden {
-                        window.tab_reveal = None;
+                        reveal.clear_match();
                     } else if style.overflow.x == Overflow::Scroll
                         || style.overflow.y == Overflow::Scroll
                     {
@@ -2184,6 +2187,19 @@ impl Element for Div {
                 hitbox
             },
         );
+
+        #[cfg(any(feature = "inspector", debug_assertions))]
+        if is_empty {
+            window.with_inspector_state(
+                inspector_id,
+                cx,
+                |inspector_state: &mut Option<DivInspectorState>, _window| {
+                    if let Some(inspector_state) = inspector_state {
+                        inspector_state.content_size = bounds.size;
+                    }
+                },
+            );
+        }
 
         if let Some((overflow, viewport)) = reveal_viewport
             && let Some(offset) = &self.interactivity.scroll_offset
@@ -2496,11 +2512,12 @@ impl Interactivity {
                 if let Some(reveal) = &mut window.tab_reveal
                     && let Some(handle) = &self.tracked_focus_handle
                     && window.focus == Some(handle.id)
-                    && style.display != Display::None
-                    && style.visibility != Visibility::Hidden
-                    && !bounds.is_empty()
                 {
-                    reveal.bounds = Some(bounds);
+                    let target = (style.display != Display::None
+                        && style.visibility != Visibility::Hidden
+                        && !bounds.is_empty())
+                    .then_some(bounds);
+                    reveal.record_match(target);
                 }
 
                 if let Some(element_state) = element_state.as_mut() {
@@ -4397,10 +4414,28 @@ where
 #[derive(Default)]
 pub(crate) struct TabReveal {
     bounds: Option<Bounds<Pixels>>,
+    pub(crate) generation: usize,
     offsets: Vec<(Rc<RefCell<Point<Pixels>>>, Point<Pixels>)>,
 }
 
 impl TabReveal {
+    fn record_match(&mut self, bounds: Option<Bounds<Pixels>>) {
+        self.generation += 1;
+        self.bounds = bounds;
+        self.offsets.clear();
+    }
+
+    fn clear_match(&mut self) {
+        self.bounds = None;
+        self.offsets.clear();
+    }
+
+    pub(crate) fn rollback_to(&mut self, generation: usize) {
+        self.generation = generation;
+        self.bounds = None;
+        self.offsets.clear();
+    }
+
     fn scroll_into_view(
         &mut self,
         viewport: Bounds<Pixels>,
@@ -4430,16 +4465,20 @@ impl TabReveal {
     }
 }
 
-/// Padding scrolls with the content. The border stays fixed. Using the
-/// inherited content mask here would also include clips from outer scrollers.
-fn scroll_viewport(bounds: Bounds<Pixels>, style: &Style, window: &Window) -> Bounds<Pixels> {
+pub(crate) fn snap_border_widths(style: &Style, window: &Window) -> crate::Edges<Pixels> {
     let scale_factor = window.scale_factor();
-    let border = style
+    style
         .border_widths
         .to_pixels(window.rem_size())
         .map(|edge| {
             px(crate::util::round_stroke_to_device_pixel(edge.0, scale_factor) / scale_factor)
-        });
+        })
+}
+
+/// Padding scrolls with the content. The border stays fixed. Using the
+/// inherited content mask here would also include clips from outer scrollers.
+fn scroll_viewport(bounds: Bounds<Pixels>, style: &Style, window: &Window) -> Bounds<Pixels> {
+    let border = snap_border_widths(style, window);
     let origin = bounds.origin + point(border.left, border.top);
     let bottom_right = (bounds.bottom_right() - point(border.right, border.bottom)).max(&origin);
     Bounds::from_corners(origin, bottom_right)
@@ -6706,57 +6745,211 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tab_reveal_discards_deferred_prepaint_callbacks(cx: &mut TestAppContext) {
-        let positions = Rc::new(RefCell::new(Vec::new()));
+    fn tab_reveal_paints_deferred_target_once_and_keeps_one_shot_callbacks(
+        cx: &mut TestAppContext,
+    ) {
+        let painted_positions = Rc::new(RefCell::new(Vec::new()));
+        let one_shot_runs = Rc::new(Cell::new(0usize));
         let sibling = ScrollHandle::new();
         let (_, cx) = cx.add_window_view(|_, cx| {
-            let positions = positions.clone();
+            let painted_positions = painted_positions.clone();
+            let one_shot_runs = one_shot_runs.clone();
             let sibling = sibling.clone();
             let target = cx.focus_handle().tab_stop(true);
-            TabScene(move || {
-                let positions = positions.clone();
-                let scroller = div()
-                    .id("scroll")
-                    .size(px(100.))
-                    .overflow_y_scroll()
-                    .child(div().h(px(200.)))
-                    .child(
-                        div().size(px(20.)).track_focus(&target).child(
-                            canvas(
-                                move |bounds, window, _| {
-                                    window.on_next_frame(move |_, _| {
-                                        positions.borrow_mut().push(bounds.top())
-                                    });
-                                },
-                                |_, _, _, _| {},
+            struct DeferredView {
+                painted_positions: Rc<RefCell<Vec<Pixels>>>,
+                one_shot_runs: Rc<Cell<usize>>,
+                sibling: ScrollHandle,
+                target: FocusHandle,
+            }
+            impl Render for DeferredView {
+                fn render(
+                    &mut self,
+                    window: &mut Window,
+                    cx: &mut Context<Self>,
+                ) -> impl IntoElement {
+                    if self.target.is_focused(window) {
+                        let one_shot_runs = self.one_shot_runs.clone();
+                        let _ = window.use_keyed_state("once", cx, move |window, _| {
+                            window.on_next_frame(move |_, _| {
+                                one_shot_runs.set(one_shot_runs.get() + 1);
+                            });
+                        });
+                    }
+                    let painted_positions = self.painted_positions.clone();
+                    let scroller = div()
+                        .id("scroll")
+                        .size(px(100.))
+                        .overflow_y_scroll()
+                        .child(div().h(px(200.)))
+                        .child(
+                            div().size(px(20.)).track_focus(&self.target).child(
+                                canvas(
+                                    |bounds, _, _| bounds.top(),
+                                    move |_, top, _, _| {
+                                        painted_positions.borrow_mut().push(top);
+                                    },
+                                )
+                                .size_full(),
+                            ),
+                        );
+                    div().child(crate::deferred(
+                        div()
+                            .with_dynamic_prepaint_order(|_, _| smallvec::smallvec![1, 0])
+                            .child(
+                                div()
+                                    .id("sibling")
+                                    .size(px(100.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.sibling)
+                                    .child(div().h(px(300.))),
                             )
-                            .size_full(),
-                        ),
-                    );
-                div().child(crate::deferred(
+                            .child(scroller),
+                    ))
+                }
+            }
+            DeferredView {
+                painted_positions,
+                one_shot_runs,
+                sibling,
+                target,
+            }
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            painted_positions.borrow_mut().clear();
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+            assert_eq!(*painted_positions.borrow(), [px(180.)]);
+            assert_eq!(one_shot_runs.get(), 1);
+            assert_eq!(sibling.offset().y, px(0.));
+        });
+    }
+
+    #[gpui::test]
+    fn tab_reveal_drops_cached_sibling_omitted_on_retry(cx: &mut TestAppContext) {
+        let cached_sibling = cx.new(|_| {
+            TabScene(|| {
+                div().children((0..4usize).map(|ix| {
                     div()
-                        .with_dynamic_prepaint_order(|_, _| smallvec::smallvec![1, 0])
+                        .id(("cached-child", ix))
+                        .size(px(5.))
+                        .on_mouse_down(crate::MouseButton::Left, |_, _, _| {})
+                }))
+            })
+        });
+        let scroll = ScrollHandle::new();
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let target = cx.focus_handle().tab_stop(true);
+            struct ConditionalView {
+                scroll: ScrollHandle,
+                target: FocusHandle,
+                cached_sibling: AnyView,
+            }
+            impl Render for ConditionalView {
+                fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                    div()
+                        .when(self.scroll.offset().y == px(0.), |el| {
+                            el.child(
+                                self.cached_sibling
+                                    .clone()
+                                    .cached(StyleRefinement::default().size(px(20.))),
+                            )
+                        })
                         .child(
                             div()
-                                .id("sibling")
+                                .id("scroll")
                                 .size(px(100.))
                                 .overflow_y_scroll()
-                                .track_scroll(&sibling)
-                                .child(div().h(px(300.))),
+                                .track_scroll(&self.scroll)
+                                .child(div().h(px(200.)))
+                                .child(div().size(px(20.)).track_focus(&self.target)),
                         )
-                        .child(scroller),
-                ))
+                }
+            }
+            ConditionalView {
+                scroll: scroll.clone(),
+                target,
+                cached_sibling: AnyView::from(cached_sibling),
+            }
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            // Tab scrolls the container so the cached sibling is painted in pass 1
+            // and omitted in pass 2.
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(scroll.offset().y, px(-120.));
+
+            // Restoring the offset brings the cached sibling back; its discarded
+            // pass-1 cache entry must not survive to be reused out of bounds.
+            scroll.set_offset(Point::default());
+            cx.notify(root.entity_id());
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn tab_reveal_shared_focus_handle_matches_last_scroller(cx: &mut TestAppContext) {
+        let first = ScrollHandle::new();
+        let second = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let first = first.clone();
+            let second = second.clone();
+            let shared = cx.focus_handle().tab_stop(true);
+            TabScene(move || {
+                div()
+                    .child(
+                        div()
+                            .id("first")
+                            .size(px(100.))
+                            .overflow_y_scroll()
+                            .track_scroll(&first)
+                            .child(div().h(px(200.)))
+                            .child(div().size(px(20.)).track_focus(&shared)),
+                    )
+                    .child(
+                        div()
+                            .id("second")
+                            .size(px(100.))
+                            .overflow_y_scroll()
+                            .track_scroll(&second)
+                            .child(div().h(px(200.)))
+                            .child(div().size(px(20.)).track_focus(&shared)),
+                    )
             })
         });
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
-            positions.borrow_mut().clear();
             window.focus_next(cx);
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
-            assert_eq!(*positions.borrow(), [px(180.)]);
-            assert_eq!(sibling.offset().y, px(0.));
+            assert_eq!(first.offset().y, px(0.));
+            assert_eq!(second.offset().y, px(-120.));
+        });
+    }
+
+    #[gpui::test]
+    fn uniform_list_fractional_border_reaches_end(cx: &mut TestAppContext) {
+        let handle = crate::UniformListScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| {
+            let handle = handle.clone();
+            TabScene(move || {
+                div().child(
+                    crate::uniform_list("list", 10, |range, _, _| {
+                        range.map(|ix| div().id(ix).h(px(20.)).w_full()).collect()
+                    })
+                    .size(px(100.))
+                    .border(px(0.5))
+                    .track_scroll(&handle),
+                )
+            })
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            handle.scroll_to_bottom();
+            window.draw(cx).clear(cx);
+            assert_eq!(handle.is_scrolled_to_end(), Some(true));
         });
     }
 

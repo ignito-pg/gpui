@@ -374,7 +374,7 @@ impl Element for UniformList {
         let style = self
             .interactivity
             .compute_style(global_id, None, window, cx);
-        let border = style.border_widths.to_pixels(window.rem_size());
+        let border = crate::elements::div::snap_border_widths(&style, window);
         let padding = style
             .padding
             .to_pixels(bounds.size.into(), window.rem_size());
