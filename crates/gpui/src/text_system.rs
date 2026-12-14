@@ -1,9 +1,11 @@
+mod font_face_info;
 mod font_fallbacks;
 mod font_features;
 mod line;
 mod line_layout;
 mod line_wrapper;
 
+pub use font_face_info::*;
 pub use font_fallbacks::*;
 pub use font_features::*;
 pub use line::*;
@@ -68,9 +70,10 @@ pub fn underline_y_offset(line_height: Pixels, ascent: Pixels, descent: Pixels) 
 const MAX_REPORTED_MISSING_GLYPHS: usize = 1024;
 
 /// The spacing behavior required of a fallback font.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum FallbackFontClass {
     /// A proportionally spaced fallback font.
+    #[default]
     Proportional,
     /// A fixed-width fallback font.
     Monospace,
@@ -325,8 +328,8 @@ impl TextSystem {
             wrapper_pool: Mutex::default(),
             fallback_font_stack: smallvec![
                 // TODO: Remove this when Linux have implemented setting fallbacks.
-                font(".ZedMono"),
-                font(".ZedSans"),
+                font("Lilex"),
+                font("IBM Plex Sans"),
                 font("Helvetica"),
                 font("Segoe UI"),     // Windows
                 font("Ubuntu"),       // Gnome (Ubuntu)
@@ -887,6 +890,7 @@ impl WindowTextSystem {
     /// Shape a multi line string of text, at the given font_size, for painting to the screen.
     /// Subsets of the text can be styled independently with the `runs` parameter.
     /// If `wrap_width` is provided, the line breaks will be adjusted to fit within the given width.
+    /// `line_clamp` counts both hard and soft rows. The last row can overflow horizontally.
     pub fn shape_text(
         &self,
         text: SharedString,
@@ -895,12 +899,14 @@ impl WindowTextSystem {
         wrap_width: Option<Pixels>,
         line_clamp: Option<usize>,
     ) -> Result<SmallVec<[WrappedLine; 1]>> {
+        if line_clamp == Some(0) {
+            return Ok(SmallVec::new());
+        }
         let mut runs = runs.iter().filter(|run| run.len > 0).cloned().peekable();
         let mut font_runs = self.font_runs_buffer.take();
 
         let mut lines = SmallVec::new();
-        let max_wrap_lines = line_clamp;
-        let mut wrapped_lines = 0;
+        let mut remaining = line_clamp;
 
         let mut process_line = |line_text: SharedString, line_start, line_end| {
             font_runs.clear();
@@ -955,14 +961,10 @@ impl WindowTextSystem {
                 run_start += run_len_within_line;
             }
 
-            let layout = self.line_layout_cache.layout_wrapped_line(
-                &line_text,
-                font_size,
-                &font_runs,
-                wrap_width,
-                max_wrap_lines.map(|max| max.saturating_sub(wrapped_lines)),
-            );
-            wrapped_lines += layout.wrap_boundaries.len();
+            let layout = self
+                .line_layout_cache
+                .layout_wrapped_line(&line_text, font_size, &font_runs, wrap_width, remaining);
+            remaining = remaining.map(|rows| rows - layout.row_count());
 
             lines.push(WrappedLine {
                 layout,
@@ -977,33 +979,17 @@ impl WindowTextSystem {
                     runs.next();
                 }
             }
+            remaining != Some(0)
         };
 
-        let mut split_lines = text.split('\n');
-
-        // Special case single lines to prevent allocating a sharedstring
-        if let Some(first_line) = split_lines.next()
-            && let Some(second_line) = split_lines.next()
-        {
+        if let Some((first, rest)) = text.split_once('\n') {
             let mut line_start = 0;
-            process_line(
-                SharedString::new(first_line),
-                line_start,
-                line_start + first_line.len(),
-            );
-            line_start += first_line.len() + '\n'.len_utf8();
-            process_line(
-                SharedString::new(second_line),
-                line_start,
-                line_start + second_line.len(),
-            );
-            for line_text in split_lines {
-                line_start += line_text.len() + '\n'.len_utf8();
-                process_line(
-                    SharedString::new(line_text),
-                    line_start,
-                    line_start + line_text.len(),
-                );
+            for line_text in std::iter::once(first).chain(rest.split('\n')) {
+                let line_end = line_start + line_text.len();
+                if !process_line(SharedString::new(line_text), line_start, line_end) {
+                    break;
+                }
+                line_start = line_end + 1;
             }
         } else {
             let end = text.len();
@@ -1143,7 +1129,7 @@ impl DerefMut for LineWrapperHandle {
 
 /// The degree of blackness or stroke thickness of a font. This value ranges from 100.0 to 900.0,
 /// with 400.0 as normal.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize, Add, Sub, FromStr)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Add, Sub, FromStr)]
 #[serde(transparent)]
 pub struct FontWeight(pub f32);
 
@@ -1166,9 +1152,21 @@ impl Default for FontWeight {
     }
 }
 
+impl PartialEq for FontWeight {
+    fn eq(&self, other: &Self) -> bool {
+        canonical_float_bits(self.0) == canonical_float_bits(other.0)
+    }
+}
+
+impl PartialOrd for FontWeight {
+    fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
+        Some(crate::geometry::canonical_float_cmp(self.0, other.0))
+    }
+}
+
 impl Hash for FontWeight {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u32(u32::from_be_bytes(self.0.to_be_bytes()));
+        canonical_float_bits(self.0).hash(state);
     }
 }
 
@@ -1279,7 +1277,7 @@ pub struct GlyphId(pub u32);
 /// This struct identifies a specific glyph rendering configuration including
 /// font, size, subpixel positioning, and scale factor. It's used to look up
 /// cached raster bounds and sprite atlas entries.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 #[expect(missing_docs)]
 pub struct RenderGlyphParams {
     pub font_id: FontId,
@@ -1292,10 +1290,8 @@ pub struct RenderGlyphParams {
     pub dilation: u8,
 }
 
-impl Eq for RenderGlyphParams {}
-
-impl Hash for RenderGlyphParams {
-    fn hash<H: Hasher>(&self, state: &mut H) {
+impl RenderGlyphParams {
+    fn key(&self) -> impl Eq + Hash {
         let Self {
             font_id,
             glyph_id,
@@ -1306,14 +1302,30 @@ impl Hash for RenderGlyphParams {
             subpixel_rendering,
             dilation,
         } = self;
-        font_id.0.hash(state);
-        glyph_id.0.hash(state);
-        font_size.hash(state);
-        subpixel_variant.hash(state);
-        canonical_float_bits(*scale_factor).hash(state);
-        is_emoji.hash(state);
-        subpixel_rendering.hash(state);
-        dilation.hash(state);
+        (
+            font_id,
+            glyph_id,
+            font_size,
+            subpixel_variant,
+            canonical_float_bits(*scale_factor),
+            is_emoji,
+            subpixel_rendering,
+            dilation,
+        )
+    }
+}
+
+impl PartialEq for RenderGlyphParams {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for RenderGlyphParams {}
+
+impl Hash for RenderGlyphParams {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
     }
 }
 
@@ -1453,16 +1465,11 @@ impl FontMetrics {
     }
 }
 
-/// Maps well-known virtual font names to their concrete equivalents.
+/// Maps `.SystemUIFont` to `system`, the platform's UI font family, and returns other names unchanged.
 #[allow(unused)]
 pub fn font_name_with_fallbacks<'a>(name: &'a str, system: &'a str) -> &'a str {
-    // Note: the "Zed Plex" fonts were deprecated as we are not allowed to use "Plex"
-    // in a derived font name. They are essentially indistinguishable from IBM Plex/Lilex,
-    // and so retained here for backward compatibility.
     match name {
         ".SystemUIFont" => system,
-        ".ZedSans" | "Zed Plex Sans" => "IBM Plex Sans",
-        ".ZedMono" | "Zed Plex Mono" => "Lilex",
         _ => name,
     }
 }
@@ -1473,13 +1480,8 @@ pub fn font_name_with_fallbacks_shared<'a>(
     name: &'a SharedString,
     system: &'a SharedString,
 ) -> &'a SharedString {
-    // Note: the "Zed Plex" fonts were deprecated as we are not allowed to use "Plex"
-    // in a derived font name. They are essentially indistinguishable from IBM Plex/Lilex,
-    // and so retained here for backward compatibility.
     match name.as_str() {
         ".SystemUIFont" => system,
-        ".ZedSans" | "Zed Plex Sans" => const { &SharedString::new_static("IBM Plex Sans") },
-        ".ZedMono" | "Zed Plex Mono" => const { &SharedString::new_static("Lilex") },
         _ => name,
     }
 }
@@ -1645,7 +1647,7 @@ mod line_wrapper_pool_tests {
         let text_system = Arc::new(TextSystem::new(Arc::new(NoopTextSystem::new())));
         let weak_text_system = Arc::downgrade(&text_system);
 
-        let mut wrapper = text_system.line_wrapper(font(".ZedMono"), px(16.));
+        let mut wrapper = text_system.line_wrapper(font("Lilex"), px(16.));
         let fragments = [LineFragment::text("hello world")];
         wrapper
             .wrap_line(&fragments, px(40.), IndentAdjustment::default())

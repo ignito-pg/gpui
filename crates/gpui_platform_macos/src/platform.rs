@@ -1,8 +1,7 @@
 use crate::{
-    AppleActivity, AppleDispatcher, BoolExt, MacDisplay, MacKeyboardLayout, MacKeyboardMapper,
-    MacWindow, NSStringExt, events::key_to_menu_equivalent, main_thread_marker, ns_string,
-    pasteboard::Pasteboard, renderer, set_active_window_cursor_style,
-    system_notifications::NotificationCommand,
+    AppleActivity, AppleDispatcher, BoolExt, MacDisplay, MacKeyboardLayout, MacWindow, NSStringExt,
+    events::key_to_menu_equivalent, main_thread_marker, ns_string, pasteboard::Pasteboard,
+    renderer, set_active_window_cursor_style, system_notifications::NotificationCommand,
 };
 use anyhow::{Context as _, anyhow};
 use block2::RcBlock;
@@ -11,12 +10,11 @@ use ctor::ctor;
 use dispatch2::DispatchQueue;
 use futures::channel::oneshot;
 use gpui::{
-    Action, ActivationPolicy, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardItem,
-    CursorStyle, ForegroundExecutor, GraphicalEnvironment, KeyContext, Keymap, Menu, MenuItem,
-    OsMenu, OwnedMenu, PathPromptOptions, Platform, PlatformDisplay, PlatformKeyboardLayout,
-    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, PowerMode, Result, SystemMenuType,
-    Task, ThermalState, WindowAppearance, WindowKind, WindowParams, WindowingRequest,
-    popup::PopupNotSupportedError,
+    Action, ActivationPolicy, ActivityGuard, AnyWindowHandle, ClipboardItem, CursorStyle,
+    ForegroundExecutor, GraphicalEnvironment, KeyContext, Keymap, Menu, MenuItem, OsMenu,
+    PathPromptOptions, Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformTextSystem,
+    PlatformWindow, PowerMode, Result, SystemMenuType, Task, ThermalState, WindowAppearance,
+    WindowKind, WindowParams, WindowingRequest, popup::PopupNotSupportedError,
 };
 use gpui_platform_apple::{
     keychain,
@@ -166,7 +164,6 @@ unsafe fn build_classes() {
 pub struct MacPlatform(Mutex<MacPlatformState>, MainThreadMarker);
 
 pub(crate) struct MacPlatformState {
-    background_executor: BackgroundExecutor,
     foreground_executor: ForegroundExecutor,
     text_system: Arc<dyn PlatformTextSystem>,
     renderer_context: renderer::Context,
@@ -191,8 +188,6 @@ pub(crate) struct MacPlatformState {
     open_urls: Option<Box<dyn FnMut(Vec<String>)>>,
     finish_launching: Option<Box<dyn FnOnce()>>,
     dock_menu: Option<Retained<NSMenu>>,
-    menus: Option<Vec<OwnedMenu>>,
-    keyboard_mapper: Rc<MacKeyboardMapper>,
     /// Mirrors `[NSCursor setHiddenUntilMouseMoves:]` state, which AppKit doesn't expose.
     cursor_visible: Arc<AtomicBool>,
     system_notifications: crate::system_notifications::SystemNotificationState,
@@ -217,7 +212,7 @@ fn native_activation_policy(policy: ActivationPolicy) -> NSApplicationActivation
 impl MacPlatform {
     pub fn new(headless: bool) -> Self {
         let marker = main_thread_marker().expect("Mac platform not created on main thread");
-        let dispatcher = Arc::new(AppleDispatcher::new());
+        let foreground_executor = ForegroundExecutor::new(Arc::new(AppleDispatcher::new()));
 
         #[cfg(feature = "font-kit")]
         let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
@@ -232,16 +227,12 @@ impl MacPlatform {
             Arc::new(gpui::NoopTextSystem::new())
         };
 
-        let keyboard_layout = MacKeyboardLayout::new();
-        let keyboard_mapper = Rc::new(MacKeyboardMapper::new(keyboard_layout.id()));
-
         let state = Mutex::new(MacPlatformState {
             headless,
             activation_policy: ActivationPolicy::Regular,
             application_created: false,
             text_system,
-            background_executor: BackgroundExecutor::new(dispatcher.clone()),
-            foreground_executor: ForegroundExecutor::new(dispatcher),
+            foreground_executor,
             renderer_context: renderer::Context::default(),
             general_pasteboard: Pasteboard::general(),
             find_pasteboard: Pasteboard::find(),
@@ -261,8 +252,6 @@ impl MacPlatform {
             on_system_sleep: None,
             on_system_wake: None,
             system_power_observers_registered: false,
-            menus: None,
-            keyboard_mapper,
             cursor_visible: Arc::new(AtomicBool::new(true)),
             system_notifications: crate::system_notifications::SystemNotificationState::new(),
         });
@@ -271,7 +260,7 @@ impl MacPlatform {
 
     unsafe fn create_menu_bar(
         &self,
-        menus: &Vec<Menu>,
+        menus: &[Menu],
         delegate: *mut AnyObject,
         actions: &mut Vec<Box<dyn Action>>,
         keymap: &Keymap,
@@ -514,10 +503,6 @@ impl Platform for MacPlatform {
         }
     }
 
-    fn background_executor(&self) -> BackgroundExecutor {
-        self.0.lock().background_executor.clone()
-    }
-
     fn foreground_executor(&self) -> gpui::ForegroundExecutor {
         self.0.lock().foreground_executor.clone()
     }
@@ -720,7 +705,7 @@ impl Platform for MacPlatform {
     }
 
     fn active_window(&self) -> Option<AnyWindowHandle> {
-        MacWindow::active_window()
+        MacWindow::active_window(self.1)
     }
 
     // Returns the windows ordered front-to-back, meaning that the active
@@ -740,12 +725,11 @@ impl Platform for MacPlatform {
             return Err(PopupNotSupportedError.into());
         }
 
-        let (cursor_visible, foreground_executor, background_executor, renderer_context) = {
+        let (cursor_visible, foreground_executor, renderer_context) = {
             let guard = self.0.lock();
             (
                 guard.cursor_visible.clone(),
                 guard.foreground_executor.clone(),
-                guard.background_executor.clone(),
                 guard.renderer_context.clone(),
             )
         };
@@ -756,7 +740,6 @@ impl Platform for MacPlatform {
             options,
             cursor_visible,
             foreground_executor,
-            background_executor,
             renderer_context,
             self.1,
         )?;
@@ -845,7 +828,9 @@ impl Platform for MacPlatform {
             Some(&handler),
         );
 
-        self.background_executor().spawn(async { done_rx.await? })
+        self.foreground_executor()
+            .background_executor()
+            .spawn(async { done_rx.await? })
     }
 
     fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
@@ -995,9 +980,8 @@ impl Platform for MacPlatform {
 
     fn reveal_path(&self, path: &Path) {
         let path = path.to_path_buf();
-        self.0
-            .lock()
-            .background_executor
+        self.foreground_executor()
+            .background_executor()
             .spawn(async move {
                 let full_path = NSString::from_str(path.to_str().unwrap_or(""));
                 let root_full_path = NSString::from_str("");
@@ -1009,9 +993,8 @@ impl Platform for MacPlatform {
 
     fn open_with_system(&self, path: &Path) {
         let path = path.to_owned();
-        self.0
-            .lock()
-            .background_executor
+        self.foreground_executor()
+            .background_executor()
             .spawn(async move {
                 #[allow(
                     clippy::disallowed_methods,
@@ -1117,12 +1100,10 @@ impl Platform for MacPlatform {
     fn show_system_notification(&self, notification: gpui::SystemNotification) {
         let mut state = self.0.lock();
         let foreground_executor = state.foreground_executor.clone();
-        let background_executor = state.background_executor.clone();
         state
             .system_notifications
             .send(
                 &foreground_executor,
-                &background_executor,
                 NotificationCommand::Show(notification),
             )
             .detach();
@@ -1131,10 +1112,8 @@ impl Platform for MacPlatform {
     fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
         let mut state = self.0.lock();
         let foreground_executor = state.foreground_executor.clone();
-        let background_executor = state.background_executor.clone();
         state.system_notifications.send(
             &foreground_executor,
-            &background_executor,
             NotificationCommand::Dismiss(gpui::SharedString::from(tag.to_owned())),
         )
     }
@@ -1152,10 +1131,6 @@ impl Platform for MacPlatform {
         Box::new(MacKeyboardLayout::new())
     }
 
-    fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
-        self.0.lock().keyboard_mapper.clone()
-    }
-
     fn app_path(&self) -> Result<PathBuf> {
         unsafe {
             let bundle: *mut AnyObject = msg_send![class!(NSBundle), mainBundle];
@@ -1166,21 +1141,16 @@ impl Platform for MacPlatform {
         }
     }
 
-    fn set_menus(&self, menus: Vec<Menu>, keymap: &Keymap) {
+    fn install_menus(&self, menus: &[Menu], keymap: &Keymap) {
         unsafe {
             let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
             let mut state = self.0.lock();
             let actions = &mut state.menu_actions;
             let delegate: *mut AnyObject = msg_send![app, delegate];
-            let menu = self.create_menu_bar(&menus, delegate, actions, keymap);
+            let menu = self.create_menu_bar(menus, delegate, actions, keymap);
             drop(state);
             let _: () = msg_send![app, setMainMenu: &*menu];
         }
-        self.0.lock().menus = Some(menus.into_iter().map(|menu| menu.owned()).collect());
-    }
-
-    fn get_menus(&self) -> Option<Vec<OwnedMenu>> {
-        self.0.lock().menus.clone()
     }
 
     fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap) {
@@ -1264,7 +1234,8 @@ impl Platform for MacPlatform {
         let url = url.to_string();
         let username = username.to_string();
         let password = password.to_vec();
-        self.background_executor()
+        self.foreground_executor()
+            .background_executor()
             .spawn(async move { Ok(keychain::write_credentials(&url, &username, &password)?) })
     }
 
@@ -1277,22 +1248,26 @@ impl Platform for MacPlatform {
         let url = url.to_string();
         let username = username.to_string();
         let password = password.to_vec();
-        self.background_executor().spawn(async move {
-            Ok(keychain::write_credentials_if_not_exists(
-                &url, &username, &password,
-            )?)
-        })
+        self.foreground_executor()
+            .background_executor()
+            .spawn(async move {
+                Ok(keychain::write_credentials_if_not_exists(
+                    &url, &username, &password,
+                )?)
+            })
     }
 
     fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
         let url = url.to_string();
-        self.background_executor()
+        self.foreground_executor()
+            .background_executor()
             .spawn(async move { Ok(keychain::read_credentials(&url)?) })
     }
 
     fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
         let url = url.to_string();
-        self.background_executor()
+        self.foreground_executor()
+            .background_executor()
             .spawn(async move { Ok(keychain::delete_credentials(&url)?) })
     }
 }
@@ -1430,8 +1405,6 @@ extern "C-unwind" fn will_terminate(this: &AnyObject, _: Sel, _: *mut AnyObject)
 extern "C-unwind" fn on_keyboard_layout_change(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     let platform = unsafe { get_mac_platform(this) };
     let mut lock = platform.0.lock();
-    let keyboard_layout = MacKeyboardLayout::new();
-    lock.keyboard_mapper = Rc::new(MacKeyboardMapper::new(keyboard_layout.id()));
     if let Some(mut callback) = lock.on_keyboard_layout_change.take() {
         drop(lock);
         callback();

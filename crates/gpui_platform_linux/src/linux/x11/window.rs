@@ -35,6 +35,7 @@ use std::{
 use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES};
 
 x11rb::atom_manager! {
+    #[cfg_attr(test, derive(Default))]
     pub XcbAtoms: AtomsCookie {
         XA_ATOM,
         XdndAware,
@@ -65,7 +66,6 @@ x11rb::atom_manager! {
         _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_FULLSCREEN,
-        _NET_WM_STATE_HIDDEN,
         _NET_WM_STATE_FOCUSED,
         _NET_ACTIVE_WINDOW,
         _NET_WM_SYNC_REQUEST,
@@ -247,7 +247,7 @@ unsafe impl Send for RawWindow {}
 unsafe impl Sync for RawWindow {}
 
 #[derive(Default)]
-pub struct Callbacks {
+pub(crate) struct Callbacks {
     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     input: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
     active_status_change: Option<Box<dyn FnMut(bool)>>,
@@ -261,7 +261,39 @@ pub struct Callbacks {
     button_layout_changed: Option<Box<dyn FnMut()>>,
 }
 
-pub struct X11WindowState {
+#[derive(Default)]
+struct WmState {
+    active: bool,
+    fullscreen: bool,
+    maximized_vertical: bool,
+    maximized_horizontal: bool,
+}
+
+impl WmState {
+    fn from_atoms(atoms: &XcbAtoms, values: impl IntoIterator<Item = xproto::Atom>) -> Self {
+        let mut state = Self::default();
+        for atom in values {
+            if atom == atoms._NET_WM_STATE_FOCUSED {
+                state.active = true;
+            } else if atom == atoms._NET_WM_STATE_FULLSCREEN {
+                state.fullscreen = true;
+            } else if atom == atoms._NET_WM_STATE_MAXIMIZED_VERT {
+                state.maximized_vertical = true;
+            } else if atom == atoms._NET_WM_STATE_MAXIMIZED_HORZ {
+                state.maximized_horizontal = true;
+            }
+        }
+        state
+    }
+
+    fn is_maximized(&self) -> bool {
+        // Iconifying a maximized window adds _NET_WM_STATE_HIDDEN without
+        // clearing either maximization atom.
+        self.maximized_vertical && self.maximized_horizontal
+    }
+}
+
+pub(crate) struct X11WindowState {
     parent: Option<X11WindowStatePtr>,
     children: FxHashSet<xproto::Window>,
     client: X11ClientStatePtr,
@@ -281,20 +313,16 @@ pub struct X11WindowState {
     input_handler: Option<PlatformInputHandler>,
     appearance: WindowAppearance,
     background_appearance: WindowBackgroundAppearance,
-    maximized_vertical: bool,
-    maximized_horizontal: bool,
-    hidden: bool,
-    active: bool,
+    wm_state: WmState,
     /// Owned by the client's `WindowRef`, which combines the mapped state with
     /// `VisibilityNotify`; this is the last value it reported.
     visibility: WindowVisibility,
     hovered: bool,
     force_render_after_recovery: bool,
-    fullscreen: bool,
     client_side_decorations_supported: bool,
     decorations: WindowDecorations,
     edge_constraints: Option<EdgeConstraints>,
-    pub handle: AnyWindowHandle,
+    pub(super) handle: AnyWindowHandle,
     last_insets: [u32; 4],
     accesskit_adapter: Option<accesskit_unix::Adapter>,
 }
@@ -310,16 +338,11 @@ impl X11WindowState {
             renderer.update_transparency(is_transparent);
         }
     }
-
-    fn is_maximized(&self) -> bool {
-        // A maximized window that gets minimized will still retain its maximized state.
-        !self.hidden && self.maximized_vertical && self.maximized_horizontal
-    }
 }
 
 #[derive(Clone)]
 pub(crate) struct X11WindowStatePtr {
-    pub state: Rc<RefCell<X11WindowState>>,
+    pub(super) state: Rc<RefCell<X11WindowState>>,
     pub(crate) callbacks: Rc<RefCell<Callbacks>>,
     xcb: Rc<XCBConnection>,
     pub(crate) x_window: xproto::Window,
@@ -466,7 +489,7 @@ pub(crate) fn handle_connection_error(err: ConnectionError) -> anyhow::Error {
 }
 
 impl X11WindowState {
-    pub fn new(
+    pub(crate) fn new(
         handle: AnyWindowHandle,
         client: X11ClientStatePtr,
         executor: ForegroundExecutor,
@@ -851,15 +874,11 @@ impl X11WindowState {
                 renderer: Some(renderer),
                 atoms: *atoms,
                 input_handler: None,
-                active: false,
+                wm_state: WmState::default(),
                 // The window is not mapped until the client sees `MapNotify`.
                 visibility: WindowVisibility::Hidden,
                 hovered: false,
                 force_render_after_recovery: false,
-                fullscreen: false,
-                maximized_vertical: false,
-                maximized_horizontal: false,
-                hidden: false,
                 appearance,
                 handle,
                 background_appearance: WindowBackgroundAppearance::Opaque,
@@ -889,7 +908,7 @@ impl X11WindowState {
     }
 }
 
-pub(crate) struct X11Window(pub X11WindowStatePtr);
+pub(crate) struct X11Window(pub(super) X11WindowStatePtr);
 
 impl Drop for X11Window {
     fn drop(&mut self) {
@@ -930,7 +949,7 @@ enum WmHintPropertyState {
 }
 
 impl X11Window {
-    pub fn new(
+    pub(crate) fn new(
         handle: AnyWindowHandle,
         client: X11ClientStatePtr,
         executor: ForegroundExecutor,
@@ -1061,7 +1080,7 @@ impl X11Window {
 }
 
 impl X11WindowStatePtr {
-    pub fn should_close(&self) -> bool {
+    pub(crate) fn should_close(&self) -> bool {
         let mut cb = self.callbacks.borrow_mut();
         if let Some(mut should_close) = cb.should_close.take() {
             let result = (should_close)();
@@ -1072,12 +1091,12 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn property_notify(&self, event: xproto::PropertyNotifyEvent) -> anyhow::Result<()> {
+    pub(crate) fn property_notify(&self, event: xproto::PropertyNotifyEvent) -> anyhow::Result<()> {
         let state = self.state.borrow_mut();
         if event.atom == state.atoms._NET_WM_STATE {
-            let was_fullscreen = state.fullscreen;
+            let was_fullscreen = state.wm_state.fullscreen;
             self.set_wm_properties(state)?;
-            if self.state.borrow().fullscreen != was_fullscreen {
+            if self.state.borrow().wm_state.fullscreen != was_fullscreen {
                 self.notify_resize();
             }
         } else if event.atom == state.atoms._GTK_EDGE_CONSTRAINTS {
@@ -1136,38 +1155,18 @@ impl X11WindowStatePtr {
             .chunks_exact(4)
             .map(|chunk| u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
 
-        let was_active = state.active;
-        let was_maximized = state.maximized_vertical && state.maximized_horizontal;
-        state.active = false;
-        state.fullscreen = false;
-        state.maximized_vertical = false;
-        state.maximized_horizontal = false;
-        state.hidden = false;
-
-        for atom in atoms {
-            if atom == state.atoms._NET_WM_STATE_FOCUSED {
-                state.active = true;
-            } else if atom == state.atoms._NET_WM_STATE_FULLSCREEN {
-                state.fullscreen = true;
-            } else if atom == state.atoms._NET_WM_STATE_MAXIMIZED_VERT {
-                state.maximized_vertical = true;
-            } else if atom == state.atoms._NET_WM_STATE_MAXIMIZED_HORZ {
-                state.maximized_horizontal = true;
-            } else if atom == state.atoms._NET_WM_STATE_HIDDEN {
-                state.hidden = true;
-            }
-        }
+        let was_active = state.wm_state.active;
+        let was_maximized = state.wm_state.is_maximized();
+        state.wm_state = WmState::from_atoms(&state.atoms, atoms);
 
         // The urgency hint has no withdrawal signal of its own; ICCCM leaves that to
         // the client, and focus is the conventional means for the user to zero it.
-        if state.active && !was_active {
+        if state.wm_state.active && !was_active {
             set_wm_hints_urgency(&self.xcb, self.x_window, false);
         }
 
         // Maximized changes without a geometry change get no ConfigureNotify, so report them as a move.
-        // This ignores `hidden`, since minimizing shouldn't notify bounds observers.
-        let maximized_changed =
-            (state.maximized_vertical && state.maximized_horizontal) != was_maximized;
+        let maximized_changed = state.wm_state.is_maximized() != was_maximized;
         drop(state);
         if maximized_changed {
             let callback = self.callbacks.borrow_mut().moved.take();
@@ -1180,17 +1179,17 @@ impl X11WindowStatePtr {
         Ok(())
     }
 
-    pub fn add_child(&self, child: xproto::Window) {
+    pub(crate) fn add_child(&self, child: xproto::Window) {
         let mut state = self.state.borrow_mut();
         state.children.insert(child);
     }
 
-    pub fn is_blocked(&self) -> bool {
+    pub(crate) fn is_blocked(&self) -> bool {
         let state = self.state.borrow();
         !state.children.is_empty()
     }
 
-    pub fn close(&self) {
+    pub(crate) fn close(&self) {
         let state = self.state.borrow();
         let client = state.client.clone();
         let children = state.children.clone();
@@ -1210,7 +1209,7 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn refresh(&self, mut request_frame_options: RequestFrameOptions) {
+    pub(crate) fn refresh(&self, mut request_frame_options: RequestFrameOptions) {
         let callback = self.callbacks.borrow_mut().request_frame.take();
         if let Some(mut fun) = callback {
             // Expose events can present a frame before the refresh timer runs,
@@ -1222,7 +1221,7 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn handle_input(&self, input: PlatformInput) {
+    pub(crate) fn handle_input(&self, input: PlatformInput) {
         if self.is_blocked() {
             return;
         }
@@ -1250,7 +1249,7 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn handle_ime_commit(&self, text: String) {
+    pub(crate) fn handle_ime_commit(&self, text: String) {
         if self.is_blocked() {
             return;
         }
@@ -1263,7 +1262,7 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn handle_ime_preedit(&self, text: String) {
+    pub(crate) fn handle_ime_preedit(&self, text: String) {
         if self.is_blocked() {
             return;
         }
@@ -1276,7 +1275,7 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn handle_ime_unmark(&self) {
+    pub(crate) fn handle_ime_unmark(&self) {
         if self.is_blocked() {
             return;
         }
@@ -1289,7 +1288,7 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn handle_ime_delete(&self) {
+    pub(crate) fn handle_ime_delete(&self) {
         if self.is_blocked() {
             return;
         }
@@ -1304,7 +1303,7 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn get_ime_area(&self) -> Option<Bounds<ScaledPixels>> {
+    pub(crate) fn get_ime_area(&self) -> Option<Bounds<ScaledPixels>> {
         let mut state = self.state.borrow_mut();
         let scale_factor = state.scale_factor;
         let mut bounds: Option<Bounds<Pixels>> = None;
@@ -1319,7 +1318,7 @@ impl X11WindowStatePtr {
         bounds.map(|b| b.scale(scale_factor))
     }
 
-    pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
+    pub(crate) fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
         let (is_resize, content_size, scale_factor) = {
             let mut state = self.state.borrow_mut();
             let bounds = bounds.map(|f| px(f as f32 / state.scale_factor));
@@ -1373,7 +1372,7 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn set_active(&self, focus: bool) {
+    pub(crate) fn set_active(&self, focus: bool) {
         let callback = self.callbacks.borrow_mut().active_status_change.take();
         if let Some(mut fun) = callback {
             fun(focus);
@@ -1384,7 +1383,7 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn set_hovered(&self, focus: bool) {
+    pub(crate) fn set_hovered(&self, focus: bool) {
         let callback = self.callbacks.borrow_mut().hovered_status_change.take();
         if let Some(mut fun) = callback {
             fun(focus);
@@ -1392,7 +1391,7 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn set_visibility(&self, visibility: WindowVisibility) {
+    pub(crate) fn set_visibility(&self, visibility: WindowVisibility) {
         if std::mem::replace(&mut self.state.borrow_mut().visibility, visibility) == visibility {
             return;
         }
@@ -1403,7 +1402,7 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn set_appearance(&mut self, appearance: WindowAppearance) {
+    pub(crate) fn set_appearance(&mut self, appearance: WindowAppearance) {
         let mut state = self.state.borrow_mut();
         state.appearance = appearance;
         state.update_transparency();
@@ -1416,7 +1415,7 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn set_button_layout(&self) {
+    pub(crate) fn set_button_layout(&self) {
         let callback = self.callbacks.borrow_mut().button_layout_changed.take();
         if let Some(mut fun) = callback {
             fun();
@@ -1431,12 +1430,12 @@ impl PlatformWindow for X11Window {
     }
 
     fn is_maximized(&self) -> bool {
-        self.0.state.borrow().is_maximized()
+        self.0.state.borrow().wm_state.is_maximized()
     }
 
     fn window_bounds(&self) -> WindowBounds {
         let state = self.0.state.borrow();
-        if self.is_maximized() {
+        if state.wm_state.is_maximized() {
             WindowBounds::Maximized(state.bounds)
         } else {
             WindowBounds::Windowed(state.bounds)
@@ -1445,7 +1444,7 @@ impl PlatformWindow for X11Window {
 
     fn inner_window_bounds(&self) -> WindowBounds {
         let state = self.0.state.borrow();
-        if self.is_maximized() {
+        if state.wm_state.is_maximized() {
             WindowBounds::Maximized(state.bounds)
         } else {
             let mut bounds = state.bounds;
@@ -1594,7 +1593,7 @@ impl PlatformWindow for X11Window {
     }
 
     fn is_active(&self) -> bool {
-        self.0.state.borrow().active
+        self.0.state.borrow().wm_state.active
     }
 
     fn visibility(&self) -> WindowVisibility {
@@ -1732,7 +1731,7 @@ impl PlatformWindow for X11Window {
     }
 
     fn is_fullscreen(&self) -> bool {
-        self.0.state.borrow().fullscreen
+        self.0.state.borrow().wm_state.fullscreen
     }
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
@@ -1888,17 +1887,17 @@ impl PlatformWindow for X11Window {
         match state.decorations {
             WindowDecorations::Server => Decorations::Server,
             WindowDecorations::Client => {
-                let tiling = if state.fullscreen {
+                let tiling = if state.wm_state.fullscreen {
                     Tiling::tiled()
                 } else if let Some(edge_constraints) = &state.edge_constraints {
                     edge_constraints.to_tiling()
                 } else {
                     // https://source.chromium.org/chromium/chromium/src/+/main:ui/ozone/platform/x11/x11_window.cc;l=2519;drc=1f14cc876cc5bf899d13284a12c451498219bb2d
                     Tiling {
-                        top: state.maximized_vertical,
-                        bottom: state.maximized_vertical,
-                        left: state.maximized_horizontal,
-                        right: state.maximized_horizontal,
+                        top: state.wm_state.maximized_vertical,
+                        bottom: state.wm_state.maximized_vertical,
+                        left: state.wm_state.maximized_horizontal,
+                        right: state.wm_state.maximized_horizontal,
                     }
                 };
                 Decorations::Client { tiling }
@@ -1911,7 +1910,7 @@ impl PlatformWindow for X11Window {
 
         let dp = (f32::from(inset) * state.scale_factor) as u32;
 
-        let insets = if state.fullscreen {
+        let insets = if state.wm_state.fullscreen {
             [0, 0, 0, 0]
         } else if let Some(edge_constraints) = &state.edge_constraints {
             let left = if edge_constraints.left_tiled { 0 } else { dp };
@@ -1921,12 +1920,12 @@ impl PlatformWindow for X11Window {
 
             [left, right, top, bottom]
         } else {
-            let (left, right) = if state.maximized_horizontal {
+            let (left, right) = if state.wm_state.maximized_horizontal {
                 (0, 0)
             } else {
                 (dp, dp)
             };
-            let (top, bottom) = if state.maximized_vertical {
+            let (top, bottom) = if state.wm_state.maximized_vertical {
                 (0, 0)
             } else {
                 (dp, dp)
@@ -2115,5 +2114,34 @@ mod tests {
         assert_eq!(min_size_hint(min_size, 1.), (400, 300));
         assert_eq!(min_size_hint(min_size, 1.5), (600, 450));
         assert_eq!(min_size_hint(min_size, 2.), (800, 600));
+    }
+
+    #[test]
+    fn minimizing_preserves_maximization() {
+        // Example atom ID the window manager uses for _NET_WM_STATE_HIDDEN.
+        const HIDDEN: xproto::Atom = 3;
+        let atoms = XcbAtoms {
+            _NET_WM_STATE_MAXIMIZED_VERT: 1,
+            _NET_WM_STATE_MAXIMIZED_HORZ: 2,
+            ..Default::default()
+        };
+        let vertical = atoms._NET_WM_STATE_MAXIMIZED_VERT;
+        let horizontal = atoms._NET_WM_STATE_MAXIMIZED_HORZ;
+
+        for (stage, values, maximized) in [
+            ("maximized", &[vertical, horizontal][..], true),
+            ("minimized", &[HIDDEN, vertical, horizontal], true),
+            ("restored from minimize", &[vertical, horizontal], true),
+            ("unmaximized", &[], false),
+            ("minimized without maximizing", &[HIDDEN], false),
+            ("maximized vertically only", &[vertical], false),
+            ("maximized horizontally only", &[horizontal], false),
+        ] {
+            assert_eq!(
+                WmState::from_atoms(&atoms, values.iter().copied()).is_maximized(),
+                maximized,
+                "{stage}"
+            );
+        }
     }
 }
