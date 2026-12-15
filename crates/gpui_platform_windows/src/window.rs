@@ -1043,28 +1043,13 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn set_background_appearance(&self, next: WindowBackgroundAppearance) {
-        use WindowBackgroundAppearance::*;
-
-        let previous = self.state.background_appearance.replace(next);
-        let hwnd = self.inner.hwnd;
-        let build_number = self.inner.windows_build_number;
-
-        if let Some(backdrop) = system_backdrop(previous, next) {
-            set_system_backdrop(hwnd, build_number, backdrop);
-        }
-
-        match next {
-            Opaque => {
-                set_window_composition_attribute(hwnd, build_number, None, 0);
-            }
-            Transparent => {
-                set_window_composition_attribute(hwnd, build_number, None, 2);
-            }
-            Blurred => {
-                set_window_composition_attribute(hwnd, build_number, Some((0, 0, 0, 0)), 4);
-            }
-            MicaBackdrop | MicaAltBackdrop => {}
-        }
+        apply_background_appearance(
+            self.inner.hwnd,
+            self.inner.windows_build_number,
+            &self.state.background_appearance,
+            next,
+        )
+        .log_err();
     }
 
     fn minimize(&self) {
@@ -1944,29 +1929,36 @@ fn system_backdrop(
     }
 }
 
-fn set_system_backdrop(
+fn apply_background_appearance(
     hwnd: HWND,
-    windows_build_number: u32,
-    backdrop_type: DWM_SYSTEMBACKDROP_TYPE,
-) {
-    // DWMWA_SYSTEMBACKDROP_TYPE is available only on Windows 11 build 22621 or later.
-    if windows_build_number < 22621 {
-        return;
-    }
+    build_number: u32,
+    current: &Cell<WindowBackgroundAppearance>,
+    next: WindowBackgroundAppearance,
+) -> Result<()> {
+    use WindowBackgroundAppearance::{Blurred, MicaAltBackdrop, MicaBackdrop, Opaque, Transparent};
 
-    // SAFETY: The backdrop type has the layout DWM expects and lives through the call.
-    unsafe {
-        let result = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            &backdrop_type as *const _ as *const _,
-            std::mem::size_of_val(&backdrop_type) as u32,
-        );
-
-        if !result.is_ok() {
-            return;
+    if build_number >= 22621
+        && let Some(backdrop) = system_backdrop(current.get(), next)
+    {
+        // SAFETY: DWM reads one DWM_SYSTEMBACKDROP_TYPE for the duration of the call.
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&raw const backdrop).cast(),
+                std::mem::size_of_val(&backdrop) as u32,
+            )?;
         }
     }
+
+    current.set(next);
+    match next {
+        Opaque => set_window_composition_attribute(hwnd, build_number, None, 0),
+        Transparent => set_window_composition_attribute(hwnd, build_number, None, 2),
+        Blurred => set_window_composition_attribute(hwnd, build_number, Some((0, 0, 0, 0)), 4),
+        MicaBackdrop | MicaAltBackdrop => {}
+    }
+    Ok(())
 }
 
 fn visible_frame_thickness(hwnd: HWND) -> Result<i32> {
@@ -2481,6 +2473,57 @@ mod tests {
         assert_eq!(unhandled, Some((-3, 17)));
         assert_eq!(explicit, Some(expected));
         Ok(())
+    }
+
+    #[cfg(feature = "d3d11")]
+    #[test]
+    fn leaving_mica_clears_the_window_backdrop() -> anyhow::Result<()> {
+        use gpui::WindowBackgroundAppearance::{MicaBackdrop, Opaque};
+        use windows::Win32::Graphics::Dwm::{
+            DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
+            DwmGetWindowAttribute,
+        };
+
+        if crate::util::windows_build_number() < 22621 {
+            return Ok(());
+        }
+        let Some((before, after)) = with_custom_title_bar(|window, hwnd, _, _| {
+            let backdrop = || -> windows::core::Result<_> {
+                let mut value = DWM_SYSTEMBACKDROP_TYPE::default();
+                // SAFETY: The live window's backdrop attribute writes one DWM_SYSTEMBACKDROP_TYPE.
+                unsafe {
+                    DwmGetWindowAttribute(
+                        hwnd,
+                        DWMWA_SYSTEMBACKDROP_TYPE,
+                        (&raw mut value).cast(),
+                        std::mem::size_of_val(&value) as u32,
+                    )?;
+                }
+                Ok(value)
+            };
+            window.set_background_appearance(MicaBackdrop);
+            let before = backdrop();
+            window.set_background_appearance(Opaque);
+            (before, backdrop())
+        })?
+        else {
+            return Ok(());
+        };
+        assert_eq!(before?, DWMSBT_MAINWINDOW);
+        assert_eq!(after?, DWMSBT_NONE);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_backdrop_clear_keeps_mica_for_retry() {
+        use gpui::WindowBackgroundAppearance::{MicaBackdrop, Transparent};
+        use windows::Win32::Foundation::HWND;
+
+        let current = Cell::new(MicaBackdrop);
+        let result =
+            super::apply_background_appearance(HWND::default(), 22621, &current, Transparent);
+        assert!(result.is_err());
+        assert_eq!(current.get(), MicaBackdrop);
     }
 
     #[test]
