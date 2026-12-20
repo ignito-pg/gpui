@@ -11,6 +11,7 @@
 use super::{
     AnyMouseListener, CursorStyleRequest, Hitbox, HitboxId, ImageTileKey, PlatformInputHandler,
     TooltipRequest,
+    focus::FocusRead,
     tab_stop::{TabStopMap, TabStopOperation},
 };
 #[cfg(any(test, feature = "test-support"))]
@@ -26,7 +27,12 @@ use slotmap::{SlotMap, SparseSecondaryMap, new_key_type};
 
 type SparseMap<V> = SparseSecondaryMap<FrameRecordId, V, FxBuildHasher>;
 use smallvec::SmallVec;
-use std::{cell::Cell, mem, ops::ControlFlow, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    mem,
+    ops::ControlFlow,
+    rc::Rc,
+};
 
 new_key_type! {
     /// Generational identifier for a [`FrameRecord`] within a [`FrameRecords`] store.
@@ -171,6 +177,7 @@ pub(crate) struct FrameRecords {
     // Rare lanes stored sparsely so empty views pay zero bytes and absent lanes skip in O(1).
     // Items that must interleave with children store `after_child` = parent's child count
     // at insertion time.
+    focus_reads: RefCell<SparseMap<SmallVec<[FocusRead; 1]>>>,
     tooltip_requests: SparseMap<SmallVec<[(u32, TooltipRequest); 1]>>,
     deferred_draws: SparseMap<SmallVec<[(u32, DeferredDrawId); 1]>>,
     input_handlers: SparseMap<SmallVec<[(u32, CheckoutSlot<PlatformInputHandler>); 1]>>,
@@ -203,6 +210,7 @@ impl Default for FrameRecords {
             touched_states_in_tx: Vec::new(),
             sweep_stack: Vec::new(),
             taken_input_handler: None,
+            focus_reads: RefCell::new(SparseMap::with_hasher(FxBuildHasher)),
             tooltip_requests: SparseMap::with_hasher(FxBuildHasher),
             deferred_draws: SparseMap::with_hasher(FxBuildHasher),
             input_handlers: SparseMap::with_hasher(FxBuildHasher),
@@ -555,6 +563,10 @@ impl FrameRecords {
         let Some(mut record) = self.records.remove(id) else {
             return;
         };
+        let focus_reads = self.focus_reads.get_mut();
+        if !focus_reads.is_empty() {
+            focus_reads.remove(id);
+        }
         freed.dispatch_nodes.append(&mut record.dispatch_nodes);
         freed.element_states.append(&mut record.element_states);
         freed.layout_scopes.append(&mut record.layout_scopes);
@@ -700,6 +712,32 @@ impl FrameRecords {
         map.entry(id)
             .expect("current record must exist")
             .or_default()
+    }
+
+    // Keep dependencies for exactly as long as their cached or deferred output. The
+    // root is rebuilt on every draw, so it never needs explicit invalidation.
+    pub(super) fn record_focus_read(&self, read: FocusRead) {
+        if !self.is_at_root() {
+            let mut reads = self.focus_reads.borrow_mut();
+            let reads = Self::sparse_entry(&mut reads, self.current);
+            if reads.last() != Some(&read) {
+                reads.push(read);
+            }
+        }
+    }
+
+    pub(super) fn for_each_focus_reader(
+        &self,
+        matches: impl Fn(&FocusRead) -> bool,
+        mut visit: impl FnMut(DispatchNodeId),
+    ) {
+        for (id, reads) in self.focus_reads.borrow().iter() {
+            if reads.iter().any(&matches)
+                && let Some(node) = self.first_dispatch_node(id)
+            {
+                visit(node);
+            }
+        }
     }
 
     pub(crate) fn push_tooltip_request(&mut self, request: TooltipRequest) {
