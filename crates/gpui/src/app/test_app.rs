@@ -524,19 +524,19 @@ mod tests {
     #[test]
     fn clipboard_preserves_alternative_representations() {
         let mut app = TestApp::new();
-        let mut item = ClipboardItem::new_html("<b>café</b>".into());
+        let mut item = ClipboardItem::new_html("<b>hello é</b>".into());
         assert_eq!(item.text(), None);
         item.entries
-            .extend(ClipboardItem::new_rtf(r"{\rtf1 caf\'e9}".into()).entries);
+            .extend(ClipboardItem::new_rtf(r"{\rtf1 hello \'e9}".into()).entries);
         let format = "application/x-gpui-test";
         let bytes = vec![0, 255, 1, 0];
         item.entries
             .extend(ClipboardItem::new_custom(format.into(), bytes.clone()).entries);
-        item.entries.push(String::from("café").into());
+        item.entries.push(String::from("hello é").into());
         app.write_to_clipboard(item.clone());
         let pasted = app.read_from_clipboard().unwrap();
         assert_eq!(pasted, item);
-        assert_eq!(pasted.text().as_deref(), Some("café"));
+        assert_eq!(pasted.text().as_deref(), Some("hello é"));
         app.update(|cx| {
             assert_eq!(cx.read_custom_clipboard_format(format), Some(bytes));
             assert_eq!(cx.read_custom_clipboard_format("other"), None);
