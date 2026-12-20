@@ -403,7 +403,12 @@ impl Platform for IosPlatform {
             let (format, bytes) = match entry {
                 ClipboardEntry::Html(html) => ("public.html", html.as_bytes()),
                 ClipboardEntry::Rtf(rtf) => ("public.rtf", rtf.as_bytes()),
-                ClipboardEntry::Custom { format, data } => (format.as_str(), data.as_slice()),
+                ClipboardEntry::Custom { format, data } => {
+                    if format.is_empty() || format.contains('\0') {
+                        continue;
+                    }
+                    (format.as_str(), data.as_slice())
+                }
                 ClipboardEntry::String(_)
                 | ClipboardEntry::ExternalPaths(_)
                 | ClipboardEntry::Image(_) => continue,
@@ -424,7 +429,15 @@ impl Platform for IosPlatform {
         if let Some(text) = unsafe { pasteboard.string() } {
             entries.push(text.to_string().into());
         }
-        let read = |format| String::from_utf8(self.read_custom_clipboard_format(format)?).ok();
+        // SAFETY: UIKit returns an array of NSString pasteboard type identifiers.
+        let types = unsafe { pasteboard.pasteboardTypes() };
+        let read = |format| {
+            let kind = NSString::from_str(format);
+            if !types.containsObject(&kind) {
+                return None;
+            }
+            String::from_utf8(pasteboard.dataForPasteboardType(&kind)?.to_vec()).ok()
+        };
         entries.extend(read("public.html").map(ClipboardEntry::Html));
         entries.extend(read("public.rtf").map(ClipboardEntry::Rtf));
         (!entries.is_empty()).then_some(ClipboardItem { entries })

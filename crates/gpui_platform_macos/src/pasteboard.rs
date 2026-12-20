@@ -69,6 +69,7 @@ impl Pasteboard {
         image_preferences: &ClipboardImagePreferences,
     ) -> Option<ClipboardItem> {
         let mut entries = Vec::new();
+        let include_image;
         // SAFETY: The property list and its elements are checked before using their typed APIs.
         unsafe {
             // Check for file paths first
@@ -98,15 +99,21 @@ impl Pasteboard {
             }
 
             entries.extend(self.read_string_from_pasteboard());
+            // Browsers can offer an image with HTML describing it. Only paths
+            // and plain text take precedence over an image.
+            include_image = entries.is_empty();
             let read = |kind| String::from_utf8(self.data_for_type(kind)?).ok();
             entries.extend(read(NSPasteboardTypeHTML).map(ClipboardEntry::Html));
             entries.extend(read(NSPasteboardTypeRTF).map(ClipboardEntry::Rtf));
         }
 
-        if entries.is_empty() {
-            return self.read_image(image_preferences).map(ClipboardItem::from);
+        if include_image {
+            entries.extend(
+                self.read_image(image_preferences)
+                    .map(ClipboardEntry::Image),
+            );
         }
-        Some(ClipboardItem { entries })
+        (!entries.is_empty()).then_some(ClipboardItem { entries })
     }
 
     pub(crate) fn read_custom_format(&self, format: &str) -> Option<Vec<u8>> {
@@ -203,6 +210,9 @@ impl Pasteboard {
                     });
                 }
                 ClipboardEntry::Custom { format, data } => {
+                    if format.is_empty() || format.contains('\0') {
+                        continue;
+                    }
                     output
                         .setData_forType(&NSData::with_bytes(&data), &NSString::from_str(&format));
                 }
@@ -645,6 +655,25 @@ mod tests {
             }
             other => panic!("expected Image, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn copied_image_keeps_html_and_png() {
+        let pasteboard = TestPasteboard::unique();
+        let html = "<img src='example.png'>";
+        let png = Image::from_bytes(ImageFormat::PNG, vec![1, 2, 3]);
+        // SAFETY: Both pasteboard types are immutable AppKit constants.
+        let (html_type, png_type) = unsafe { (NSPasteboardTypeHTML, NSPasteboardTypePNG) };
+        let board = &pasteboard.0.inner;
+        assert!(board.setData_forType(Some(&NSData::with_bytes(html.as_bytes())), html_type));
+        assert!(board.setData_forType(Some(&NSData::with_bytes(png.bytes())), png_type));
+        assert_eq!(
+            pasteboard.read().unwrap().entries,
+            [
+                ClipboardEntry::Html(html.into()),
+                ClipboardEntry::Image(png)
+            ]
+        );
     }
 
     #[test]

@@ -664,18 +664,10 @@ impl Platform for WebPlatform {
             .entries()
             .iter()
             .find(|entry| matches!(entry, ClipboardEntry::Html(_)))
+            && let Ok(item) = html_clipboard_item(html, text.as_deref())
         {
-            let types = js_sys::Object::new();
-            let _ = js_sys::Reflect::set(&types, &"text/html".into(), &html.into());
-            if let Some(text) = &text {
-                let _ = js_sys::Reflect::set(&types, &"text/plain".into(), &text.into());
-            }
-            if let Ok(item) =
-                web_sys::ClipboardItem::new_with_record_from_str_to_str_promise(&types)
-            {
-                drop(clipboard.write(&js_sys::Array::of1(&item)));
-                return;
-            }
+            drop(clipboard.write(&js_sys::Array::of1(&item)));
+            return;
         }
         if let Some(text) = text {
             drop(clipboard.write_text(&text));
@@ -705,6 +697,23 @@ impl Platform for WebPlatform {
     fn on_keyboard_layout_change(&self, callback: Box<dyn FnMut()>) {
         self.callbacks.borrow_mut().keyboard_layout_change = Some(callback);
     }
+}
+
+fn html_clipboard_item(html: &str, text: Option<&str>) -> Result<web_sys::ClipboardItem, JsValue> {
+    let types = js_sys::Object::new();
+    // Some browsers require a Blob whose type matches the clipboard key.
+    let add = |mime: &str, value: &str| {
+        let options = web_sys::BlobPropertyBag::new();
+        options.set_type(mime);
+        let parts = js_sys::Array::of1(&JsValue::from_str(value));
+        let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &options)?;
+        js_sys::Reflect::set(&types, &mime.into(), &blob)
+    };
+    add("text/html", html)?;
+    if let Some(text) = text {
+        add("text/plain", text)?;
+    }
+    web_sys::ClipboardItem::new_with_record_from_str_to_blob_promise(&types)
 }
 
 pub(crate) fn text_entry(mime: &str, text: String) -> ClipboardEntry {

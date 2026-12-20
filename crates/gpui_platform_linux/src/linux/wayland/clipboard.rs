@@ -120,7 +120,9 @@ impl<T: ReceiveData> DataOffer<T> {
         preferences: &ClipboardImagePreferences,
     ) -> Option<ClipboardItem> {
         let mut entries = Vec::new();
-        entries.extend(self.read_text(connection));
+        let text = self.read_text(connection);
+        let include_image = text.is_none();
+        entries.extend(text);
         let read = |mime| {
             if !self.has_mime_type(mime) {
                 return None;
@@ -129,17 +131,17 @@ impl<T: ReceiveData> DataOffer<T> {
         };
         entries.extend(read("text/html").map(ClipboardEntry::Html));
         entries.extend(read("text/rtf").map(ClipboardEntry::Rtf));
-        if entries.is_empty() {
-            return self.read_image(connection, preferences);
+        if include_image {
+            entries.extend(self.read_image(connection, preferences));
         }
-        Some(ClipboardItem { entries })
+        (!entries.is_empty()).then_some(ClipboardItem { entries })
     }
 
     fn read_image(
         &self,
         connection: &Connection,
         preferences: &ClipboardImagePreferences,
-    ) -> Option<ClipboardItem> {
+    ) -> Option<ClipboardEntry> {
         let mut candidates = self
             .mime_types
             .iter()
@@ -285,8 +287,8 @@ impl Clipboard {
 
         let item = offer
             .read_text(&self.connection)
-            .map(ClipboardItem::from)
-            .or_else(|| offer.read_image(&self.connection, preferences))?;
+            .or_else(|| offer.read_image(&self.connection, preferences))
+            .map(ClipboardItem::from)?;
 
         self.cached_primary_read = Some(item.clone());
         Some(item)
@@ -376,6 +378,40 @@ mod tests {
         assert_eq!(
             offer.read_item(&connection, &ClipboardImagePreferences::default()),
             Some(item)
+        );
+    }
+
+    #[test]
+    fn copied_image_keeps_html_and_png() {
+        const HTML: &str = "<img src='example.png'>";
+        struct Source;
+        impl ReceiveData for Source {
+            fn receive_data(&self, mime: String, fd: BorrowedFd<'_>) {
+                let bytes = match mime.as_str() {
+                    "text/html" => HTML.as_bytes(),
+                    "image/png" => b"png",
+                    _ => panic!("unexpected request for {mime}"),
+                };
+                File::from(fd.try_clone_to_owned().unwrap())
+                    .write_all(bytes)
+                    .unwrap();
+            }
+        }
+
+        let (client, _server) = UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(client).unwrap();
+        let mut offer = DataOffer::new(Source);
+        offer.add_mime_type("image/png".into());
+        offer.add_mime_type("text/html".into());
+        let item = offer
+            .read_item(&connection, &ClipboardImagePreferences::default())
+            .unwrap();
+        assert_eq!(
+            item.entries,
+            [
+                ClipboardEntry::Html(HTML.into()),
+                ClipboardEntry::Image(Image::from_bytes(ImageFormat::PNG, b"png".to_vec())),
+            ]
         );
     }
 

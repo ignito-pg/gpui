@@ -390,7 +390,9 @@ impl Inner {
             Err(error) => return Err(error),
         };
 
-        if let Some(targets) = targets {
+        if matches!(selection, ClipboardKind::Clipboard)
+            && let Some(targets) = targets
+        {
             let read = |atom| {
                 if !targets.contains(&atom) || Instant::now() >= deadline {
                     return None;
@@ -1193,6 +1195,9 @@ impl Clipboard {
     }
 
     pub(crate) fn read_custom_format(&self, format: &str) -> Option<Vec<u8>> {
+        if format.is_empty() || format.contains('\0') {
+            return None;
+        }
         let selection = ClipboardKind::Clipboard;
         let atom = self
             .inner

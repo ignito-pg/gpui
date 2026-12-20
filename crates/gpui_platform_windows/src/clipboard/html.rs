@@ -19,18 +19,21 @@ pub(super) fn encode(fragment: &str) -> String {
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Option<String> {
-    let content = std::str::from_utf8(bytes.split(|b| *b == 0).next()?).ok()?;
-    let offset = |key: &str| {
-        content
-            .split(['\r', '\n'])
-            .take_while(|line| !line.starts_with('<'))
-            .find_map(|line| line.strip_prefix(key))?
+    let raw = bytes.split(|b| *b == 0).next()?;
+    let offset = |key: &[u8]| {
+        let value = raw
+            .split(|&byte| matches!(byte, b'\r' | b'\n'))
+            .take_while(|line| !line.starts_with(b"<"))
+            .find_map(|line| line.strip_prefix(key))?;
+        std::str::from_utf8(value)
+            .ok()?
             .trim()
             .parse::<usize>()
             .ok()
     };
-    let fragment = content.get(offset("StartFragment:")?..offset("EndFragment:")?)?;
-    Some(fragment.to_owned())
+    // The allocation can contain non-UTF-8 padding beyond EndHTML.
+    let fragment = raw.get(offset(b"StartFragment:")?..offset(b"EndFragment:")?)?;
+    Some(std::str::from_utf8(fragment).ok()?.to_owned())
 }
 
 #[cfg(test)]
@@ -60,6 +63,15 @@ mod tests {
             assert_eq!(&encoded[end..], "\0");
             assert_eq!(decode(encoded.as_bytes()).as_deref(), Some(fragment));
         }
+    }
+
+    #[test]
+    fn ignores_non_utf8_padding_after_unterminated_html() {
+        let fragment = "<b>雪</b>";
+        let mut bytes = encode(fragment).into_bytes();
+        assert_eq!(bytes.pop(), Some(0));
+        bytes.extend([0xff, 0xfe]);
+        assert_eq!(decode(&bytes).as_deref(), Some(fragment));
     }
 
     #[test]
