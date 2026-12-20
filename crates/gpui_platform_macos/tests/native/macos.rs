@@ -169,9 +169,14 @@ async fn open_window(show: bool, cx: &mut AsyncApp) -> WindowHandle<EmptyView> {
 }
 
 #[test(window_manager)]
-async fn fullscreen_restores_windowed_bounds(cx: &mut AsyncApp) {
+async fn fullscreen_restores_windowed_bounds_and_level(cx: &mut AsyncApp) {
     let handle = open_window(true, cx).await;
-    let initial = handle.update(cx, |_, window, _| window.bounds()).unwrap();
+    let initial = handle
+        .update(cx, |_, window, _| {
+            window.set_always_on_top(true);
+            window.bounds()
+        })
+        .unwrap();
     // SAFETY: Both notification names are available on every supported macOS.
     let (enter, exit) = unsafe {
         (
@@ -199,6 +204,7 @@ async fn fullscreen_restores_windowed_bounds(cx: &mut AsyncApp) {
     handle
         .update(cx, |_, window, _| {
             assert!(!window.is_fullscreen());
+            assert!(window.is_always_on_top());
             // AppKit may reposition the restored window against the menu bar.
             assert_eq!(window.bounds().size, initial.size);
             assert_eq!(

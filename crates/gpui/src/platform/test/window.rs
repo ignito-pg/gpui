@@ -65,6 +65,7 @@ pub(crate) struct TestWindowState {
     input_handler: Option<PlatformInputHandler>,
     text_input_configurations: Vec<TextInputConfiguration>,
     text_input_state_changes: Vec<TextInputStateChange>,
+    is_always_on_top: bool,
     is_fullscreen: bool,
     scale_factor: f32,
     appearance: WindowAppearance,
@@ -173,6 +174,7 @@ impl TestWindow {
             input_handler: None,
             text_input_configurations: Vec::new(),
             text_input_state_changes: Vec::new(),
+            is_always_on_top: false,
             is_fullscreen: false,
             // Preserve the test platform's historical 2x default.
             scale_factor: 2.0,
@@ -754,6 +756,14 @@ impl PlatformWindow for TestWindow {
 
     fn zoom(&self) {
         unimplemented!()
+    }
+
+    fn set_always_on_top(&self, always_on_top: bool) {
+        self.0.lock().is_always_on_top = always_on_top;
+    }
+
+    fn is_always_on_top(&self) -> bool {
+        self.0.lock().is_always_on_top
     }
 
     fn toggle_fullscreen(&self) {

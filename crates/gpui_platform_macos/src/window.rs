@@ -2196,6 +2196,28 @@ impl PlatformWindow for MacWindow {
             .detach();
     }
 
+    fn set_always_on_top(&self, always_on_top: bool) {
+        let window = self.0.lock().native_window().retain();
+        // AppKit no longer infers fullscreen support at the floating level.
+        let mut behavior = window.collectionBehavior();
+        if !behavior.intersects(
+            NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::FullScreenNone,
+        ) {
+            behavior.set(NSWindowCollectionBehavior::FullScreenPrimary, always_on_top);
+            window.setCollectionBehavior(behavior);
+        }
+        window.setLevel(if always_on_top {
+            NSFloatingWindowLevel
+        } else {
+            NSNormalWindowLevel
+        });
+    }
+
+    fn is_always_on_top(&self) -> bool {
+        self.0.lock().native_window().level() == NSFloatingWindowLevel
+    }
+
     fn toggle_fullscreen(&self) {
         let this = self.0.lock();
         let window = this.native_window;
