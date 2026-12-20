@@ -10238,7 +10238,12 @@ mod tests {
     fn always_on_top_only_changes_normal_windows(cx: &mut crate::App) {
         use crate::WindowKind;
 
-        for kind in [WindowKind::Normal, WindowKind::Floating, WindowKind::PopUp] {
+        for kind in [
+            WindowKind::Normal,
+            WindowKind::Floating,
+            WindowKind::PopUp,
+            WindowKind::Dialog,
+        ] {
             let normal = kind == WindowKind::Normal;
             let options = WindowOptions {
                 kind,
@@ -10252,6 +10257,9 @@ mod tests {
                 assert_eq!(window.platform_window.is_always_on_top(), normal);
                 window.set_always_on_top(false);
                 assert!(!window.is_always_on_top());
+
+                window.platform_window.set_always_on_top(true);
+                assert_eq!(window.is_always_on_top(), normal);
                 cx.new(|_| EmptyView)
             })
             .unwrap();

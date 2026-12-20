@@ -168,6 +168,42 @@ async fn open_window(show: bool, cx: &mut AsyncApp) -> WindowHandle<EmptyView> {
         .unwrap()
 }
 
+#[test]
+async fn pinning_a_fixed_size_window_does_not_enable_fullscreen(cx: &mut AsyncApp) {
+    use objc2_app_kit::{NSWindowCollectionBehavior, NSWindowStyleMask};
+
+    for options in [
+        WindowOptions {
+            is_resizable: false,
+            ..crate::desktop::window_options()
+        },
+        WindowOptions {
+            titlebar: None,
+            ..crate::desktop::window_options()
+        },
+    ] {
+        let handle = cx
+            .open_window(options, |_, cx| cx.new(|_| EmptyView))
+            .await
+            .unwrap();
+        handle
+            .update(cx, |_, window, _| {
+                let native = native_view(window).window().unwrap();
+                assert!(!native.styleMask().contains(NSWindowStyleMask::Resizable));
+                for pinned in [true, false] {
+                    window.set_always_on_top(pinned);
+                    assert_eq!(window.is_always_on_top(), pinned);
+                    assert!(
+                        !native
+                            .collectionBehavior()
+                            .contains(NSWindowCollectionBehavior::FullScreenPrimary)
+                    );
+                }
+            })
+            .unwrap();
+    }
+}
+
 #[test(window_manager)]
 async fn fullscreen_restores_windowed_bounds_and_level(cx: &mut AsyncApp) {
     let handle = open_window(true, cx).await;
