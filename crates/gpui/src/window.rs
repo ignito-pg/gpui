@@ -3932,7 +3932,7 @@ impl Window {
                 .restore_input_handler(input_handler);
         }
 
-        let focus_before_draw = self.focus;
+        let focus_generation_before_draw = self.focus_generation;
         let previous_focus_path = self.rendered_frame.focus_path();
         let previous_window_active = self.rendered_frame.window_active;
         self.rendered_frame.focus = None;
@@ -4056,7 +4056,7 @@ impl Window {
             self.sprite_atlas.as_ref(),
             &self.rendered_frame.painted_images,
         );
-        let focus_changed_during_draw = self.focus != focus_before_draw;
+        let focus_changed_during_draw = self.focus_generation != focus_generation_before_draw;
         let focus_before_listeners =
             self.dispatch_focus_events(previous_focus_path, previous_window_active, cx);
 
@@ -12785,6 +12785,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cached_focus_round_trip_during_prepaint(cx: &mut TestAppContext) {
+        let (cx, sibling_renders) = with_cached_sibling(cx, |window, cx| {
+            let a = cx.focus_handle();
+            let b = cx.focus_handle();
+            window.focus(&a, cx);
+            let mut first = true;
+            FnView(Box::new(move |window, cx| {
+                if std::mem::take(&mut first) {
+                    window.focus(&b, cx);
+                }
+                let focused = a.is_focused(window);
+                window.focus(&a, cx);
+                div()
+                    .size_full()
+                    .when(focused, |el| el.bg(crate::red()))
+                    .into_any_element()
+            }))
+        });
+        cx.update(|window, _| assert_eq!(window.rendered_frame.scene.quads.len(), 1));
+        assert_eq!(sibling_renders.get(), 1);
+    }
+
+    #[gpui::test]
+    fn cached_focus_reads_survive_only_committed_prepaint(cx: &mut TestAppContext) {
+        let (kept, discarded) = cx.update(|cx| (cx.focus_handle(), cx.focus_handle()));
+        let renders = Rc::new(Cell::new(0));
+        let (cx, _) = with_cached_sibling(cx, |_, _| {
+            let (kept, discarded, renders) = (kept.clone(), discarded.clone(), renders.clone());
+            FnView(Box::new(move |window, _| {
+                renders.set(renders.get() + 1);
+                let focused = kept.is_focused(window);
+                let _: Result<(), ()> = window.transact(|window| {
+                    discarded.is_focused(window);
+                    Err(())
+                });
+                div()
+                    .size_full()
+                    .when(focused, |el| el.bg(crate::red()))
+                    .into_any_element()
+            }))
+        });
+        cx.update(|window, cx| window.focus(&discarded, cx));
+        cx.run_until_parked();
+        assert_eq!(renders.get(), 1);
+        cx.update(|window, cx| window.focus(&kept, cx));
+        cx.run_until_parked();
+        assert_eq!(renders.get(), 2);
+    }
+
+    #[gpui::test]
     fn cached_blur_without_focus_clears_input_without_redrawing(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
         cx.update(|window, cx| {
@@ -12872,6 +12922,40 @@ mod tests {
             cx.update(|window, _| assert!(window.tooltip_bounds.is_none()));
             assert_eq!(renders.get(), 1);
         }
+    }
+
+    #[gpui::test]
+    fn cached_tooltip_request_expires_after_pointer_exit(cx: &mut TestAppContext) {
+        let layouts = Rc::new(Cell::new(0));
+        let (cx, sibling_renders) = with_cached_sibling(cx, |_, cx| {
+            let layouts = layouts.clone();
+            let tooltip = fn_view(cx, move |_, _| {
+                layouts.set(layouts.get() + 1);
+                div().size(px(10.)).into_any_element()
+            });
+            FnView(Box::new(move |_, _| {
+                let tooltip = tooltip.clone();
+                div()
+                    .id("target")
+                    .size_full()
+                    .tooltip(move |_, _| tooltip.clone().into())
+                    .into_any_element()
+            }))
+        });
+        cx.simulate_mouse_move(point(px(5.), px(5.)), None, Default::default());
+        cx.background_executor.advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(window.tooltip_bounds.is_some()));
+        cx.simulate_mouse_move(point(px(100.), px(100.)), None, Default::default());
+        cx.update(|window, cx| {
+            assert!(window.tooltip_bounds.is_none());
+            let before = layouts.get();
+            window.draw(cx).clear(cx);
+            let records = &window.rendered_frame.records;
+            assert!(records.tooltip_presence_in_order().is_empty());
+            assert_eq!(layouts.get(), before);
+        });
+        assert_eq!(sibling_renders.get(), 1);
     }
 
     /// Mimics `List` rolling back a first prepaint pass via `Window::transact`

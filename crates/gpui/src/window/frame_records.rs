@@ -146,6 +146,7 @@ pub(crate) struct FrameRecordsCheckpoint {
     dispatch_nodes: usize,
     element_states: usize,
     prepaint_children: usize,
+    focus_reads: usize,
     tooltip_requests: usize,
     deferred_draws: usize,
     native_view_hitboxes: usize,
@@ -877,6 +878,11 @@ impl FrameRecords {
             dispatch_nodes: record.dispatch_nodes.len(),
             element_states: record.element_states.len(),
             prepaint_children: record.prepaint_children.len(),
+            focus_reads: self
+                .focus_reads
+                .get_mut()
+                .get(record_id)
+                .map_or(0, |v| v.len()),
             tooltip_requests: self.tooltip_requests.get(record_id).map_or(0, |v| v.len()),
             deferred_draws: self.deferred_draws.get(record_id).map_or(0, |v| v.len()),
             native_view_hitboxes: self
@@ -919,6 +925,13 @@ impl FrameRecords {
             record
                 .prepaint_children
                 .truncate(checkpoint.prepaint_children);
+        }
+        let focus_reads = self.focus_reads.get_mut();
+        if let Some(reads) = focus_reads.get_mut(record_id) {
+            reads.truncate(checkpoint.focus_reads);
+            if reads.is_empty() {
+                focus_reads.remove(record_id);
+            }
         }
         if let Some(tooltips) = self.tooltip_requests.get_mut(record_id) {
             tooltips.truncate(checkpoint.tooltip_requests);

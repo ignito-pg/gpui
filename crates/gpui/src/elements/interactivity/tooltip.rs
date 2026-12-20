@@ -379,10 +379,8 @@ fn handle_tooltip_check_visible_and_update(
 
     match action {
         Action::None => {}
-        Action::Hide => {
-            // Already in prepaint. Returning false omits this tooltip from the frame.
-            active_tooltip.borrow_mut().take();
-        }
+        // The owner already recorded a tooltip request. Drop it on the next draw.
+        Action::Hide => clear_active_tooltip(active_tooltip, current_view, cx),
         Action::ScheduleHide(tooltip) => {
             let delayed_hide_task = window.spawn(cx, {
                 let weak_active_tooltip = Rc::downgrade(active_tooltip);
