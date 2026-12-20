@@ -54,12 +54,35 @@ async fn exercise_display(cx: &mut AsyncApp) {
     let mixed = ClipboardItem {
         entries: vec![image.clone().into(), TEXT.to_owned().into()],
     };
+    let html = "<b>世界</b>";
+    let rtf = r"{\rtf1 hello}";
+    let custom = "application/x-gpui-test";
+    let rich = ClipboardItem {
+        entries: vec![
+            gpui::ClipboardEntry::Html(html.into()),
+            gpui::ClipboardEntry::Rtf(rtf.into()),
+            gpui::ClipboardEntry::Custom {
+                format: custom.into(),
+                data: vec![0, 255, 0],
+            },
+            TEXT.to_owned().into(),
+        ],
+    };
     let text_target = ("UTF8_STRING", TEXT.as_bytes());
     let image_target = ("image/png", PNG);
     for (item, targets) in [
         (ClipboardItem::new_string(TEXT.into()), &[text_target][..]),
         (ClipboardItem::new_image(&image), &[image_target][..]),
         (mixed, &[image_target, text_target][..]),
+        (
+            rich,
+            &[
+                ("text/html", html.as_bytes()),
+                ("text/rtf", rtf.as_bytes()),
+                (custom, &[0, 255, 0][..]),
+                text_target,
+            ][..],
+        ),
     ] {
         handle
             .update(cx, |probe, _, _| probe.copy = Some(item))
@@ -71,6 +94,10 @@ async fn exercise_display(cx: &mut AsyncApp) {
             assert_eq!(paste(compositor, target).await, expected);
         }
     }
+    assert_eq!(
+        cx.update(|cx| cx.read_custom_clipboard_format(custom)),
+        Some(vec![0, 255, 0])
+    );
     if compositor == "X11" {
         check_selection(cx);
         #[cfg(feature = "x11")]

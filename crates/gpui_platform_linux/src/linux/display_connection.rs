@@ -182,6 +182,10 @@ impl DisplayConnection {
         dispatch!(self, connection => connection.write_to_clipboard(item), headless => ())
     }
 
+    pub(crate) fn read_custom_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
+        dispatch!(self, connection => connection.read_custom_clipboard_format(format), headless => None)
+    }
+
     pub(crate) fn read_from_primary(
         &self,
         preferences: &ClipboardImagePreferences,

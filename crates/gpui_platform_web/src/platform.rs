@@ -11,10 +11,10 @@ use anyhow::Result;
 use futures::channel::oneshot;
 use gpui::{
     ActivityGuard, AnyWindowHandle, ClipboardEntry, ClipboardImagePreferences, ClipboardItem,
-    ClipboardReadError, ClipboardString, CursorStyle, ForegroundExecutor, GestureTuning,
-    PathPromptOptions, Platform, PlatformDisplay, PlatformGestures, PlatformKeyboardLayout,
-    PlatformTextSystem, PlatformWindow, ScrollPhysics, Task, WindowAppearance, WindowKind,
-    WindowParams, popup::PopupNotSupportedError,
+    ClipboardReadError, CursorStyle, ForegroundExecutor, GestureTuning, PathPromptOptions,
+    Platform, PlatformDisplay, PlatformGestures, PlatformKeyboardLayout, PlatformTextSystem,
+    PlatformWindow, ScrollPhysics, Task, WindowAppearance, WindowKind, WindowParams,
+    popup::PopupNotSupportedError,
 };
 use gpui_renderer_wgpu::{PreparedWebGraphics, WebBackendPreference, WgpuContext, wgpu};
 use std::{
@@ -610,14 +610,10 @@ impl Platform for WebPlatform {
                     let Some(type_key) = type_key.as_string() else {
                         continue;
                     };
-                    // Only fetch blobs for types we can convert; copies from
-                    // other web apps routinely carry `text/html` and
-                    // `web application/...` custom formats whose `getType`
-                    // fetches would be wasted or rejected.
-                    if type_key == "text/plain" {
+                    if matches!(type_key.as_str(), "text/plain" | "text/html" | "text/rtf") {
                         match read_clipboard_item_text(&item, &type_key).await {
                             Ok(text) if !text.is_empty() => {
-                                entries.push(ClipboardEntry::String(ClipboardString::new(text)));
+                                entries.push(text_entry(&type_key, text));
                             }
                             Ok(_) => {}
                             Err(error) => log_clipboard_entry_error(&type_key, &error),
@@ -657,12 +653,32 @@ impl Platform for WebPlatform {
     }
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
-        if let Some(text) = item.text()
-            && let Some(window) = web_sys::window()
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let text = item.text();
+        let clipboard = window.navigator().clipboard();
+        // Keep the write inside the user activation. Browsers support text/html
+        // alongside text/plain but may reject other native formats.
+        if let Some(ClipboardEntry::Html(html)) = item
+            .entries()
+            .iter()
+            .find(|entry| matches!(entry, ClipboardEntry::Html(_)))
         {
-            // Fire-and-forget; called synchronously inside the user's input
-            // event, which satisfies the browser's user-activation requirement.
-            drop(window.navigator().clipboard().write_text(&text));
+            let types = js_sys::Object::new();
+            let _ = js_sys::Reflect::set(&types, &"text/html".into(), &html.into());
+            if let Some(text) = &text {
+                let _ = js_sys::Reflect::set(&types, &"text/plain".into(), &text.into());
+            }
+            if let Ok(item) =
+                web_sys::ClipboardItem::new_with_record_from_str_to_str_promise(&types)
+            {
+                drop(clipboard.write(&js_sys::Array::of1(&item)));
+                return;
+            }
+        }
+        if let Some(text) = text {
+            drop(clipboard.write_text(&text));
         }
     }
 
@@ -688,6 +704,14 @@ impl Platform for WebPlatform {
 
     fn on_keyboard_layout_change(&self, callback: Box<dyn FnMut()>) {
         self.callbacks.borrow_mut().keyboard_layout_change = Some(callback);
+    }
+}
+
+pub(crate) fn text_entry(mime: &str, text: String) -> ClipboardEntry {
+    match mime {
+        "text/html" => ClipboardEntry::Html(text),
+        "text/rtf" => ClipboardEntry::Rtf(text),
+        _ => text.into(),
     }
 }
 

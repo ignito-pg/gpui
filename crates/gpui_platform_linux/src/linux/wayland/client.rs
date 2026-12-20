@@ -1521,6 +1521,10 @@ impl WaylandConnection {
         self.0.borrow_mut().clipboard.read_primary(preferences)
     }
 
+    pub(crate) fn read_custom_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
+        self.0.borrow().clipboard.read_custom_format(format)
+    }
+
     pub(crate) fn read_from_clipboard(
         &self,
         preferences: &gpui::ClipboardImagePreferences,

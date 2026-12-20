@@ -1896,6 +1896,10 @@ impl X11Client {
             .log_with_level(log::Level::Debug)
     }
 
+    pub(crate) fn read_custom_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
+        self.0.borrow().clipboard.read_custom_format(format)
+    }
+
     pub(crate) fn read_from_clipboard(
         &self,
         preferences: &gpui::ClipboardImagePreferences,

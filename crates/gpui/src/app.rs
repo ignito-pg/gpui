@@ -2110,6 +2110,14 @@ impl App {
         self.platform.read_from_clipboard()
     }
 
+    /// Requests one custom clipboard format by its native name, without
+    /// fetching unrelated formats. Returns `None` if unavailable or unsupported.
+    /// On Windows, the allocation may include trailing padding. Use a
+    /// self-delimiting format when the exact payload length matters.
+    pub fn read_custom_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
+        self.platform.read_custom_clipboard_format(format)
+    }
+
     /// Reads data from the platform clipboard, resolving once the contents
     /// are available.
     ///

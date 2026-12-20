@@ -1244,6 +1244,14 @@ impl Platform for MacPlatform {
             .read(&state.clipboard_image_preferences)
     }
 
+    fn read_custom_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
+        self.0
+            .lock()
+            .general_pasteboard
+            .as_ref()?
+            .read_custom_format(format)
+    }
+
     fn write_to_clipboard(&self, item: ClipboardItem) {
         let state = self.0.lock();
         if let Some(pasteboard) = &state.general_pasteboard {
