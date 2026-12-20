@@ -205,6 +205,43 @@ async fn pinning_a_fixed_size_window_does_not_enable_fullscreen(cx: &mut AsyncAp
 }
 
 #[test(window_manager)]
+async fn pinning_in_simple_fullscreen_uses_the_windowed_style(cx: &mut AsyncApp) {
+    use objc2_app_kit::{NSWindowCollectionBehavior, NSWindowStyleMask};
+
+    let handle = open_window(true, cx).await;
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    let initial_options = app.presentationOptions();
+    let native = handle
+        .update(cx, |_, window, _| {
+            window.toggle_simple_fullscreen();
+            native_view(window).window().unwrap()
+        })
+        .unwrap();
+    // Simple fullscreen queues its style and presentation changes on the foreground executor.
+    cx.foreground_executor().spawn(async {}).await;
+    let fullscreen_style = native.styleMask();
+    let states = handle
+        .update(cx, |_, window, _| {
+            let states = [true, false].map(|pinned| {
+                window.set_always_on_top(pinned);
+                let primary = native
+                    .collectionBehavior()
+                    .contains(NSWindowCollectionBehavior::FullScreenPrimary);
+                (window.is_always_on_top(), primary)
+            });
+            window.toggle_simple_fullscreen();
+            states
+        })
+        .unwrap();
+    cx.foreground_executor().spawn(async {}).await;
+
+    assert!(!fullscreen_style.contains(NSWindowStyleMask::Resizable));
+    assert_eq!(states, [(true, true), (false, false)]);
+    assert!(native.styleMask().contains(NSWindowStyleMask::Resizable));
+    assert_eq!(app.presentationOptions(), initial_options);
+}
+
+#[test(window_manager)]
 async fn fullscreen_restores_windowed_bounds_and_level(cx: &mut AsyncApp) {
     let handle = open_window(true, cx).await;
     let initial = handle
