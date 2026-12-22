@@ -1,5 +1,4 @@
-gpui_platform_linux: Bindings such as `alt-shift-1` now fire on X11 and Wayland
-when loaded with `KeyBinding::load`. They are stored and shown as the character
-Shift types on the active layout, such as `alt-!`. Load them again in
-`App::on_keyboard_layout_change`: on Wayland the first layout arrives after the
-app starts.
+gpui_platform_linux: On X11 and Wayland, `KeyBinding::load` now matches shifted
+digits and symbols. On a US layout, it stores and shows `alt-shift-1` as `alt-!`.
+Reload bindings in `App::on_keyboard_layout_change`. On Wayland the first
+keymap can arrive after startup.
