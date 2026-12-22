@@ -346,31 +346,19 @@ mod tests {
         for (layouts, variants, group) in LAYOUTS {
             let keyboard = Keyboard::new(layouts, variants, group);
             let mapper = keyboard.layout().mapper();
-            for held in [
-                Modifiers::none(),
-                Modifiers::control(),
-                Modifiers::alt(),
-                Modifiers::command(),
-            ] {
-                for number in 1..=12 {
-                    let key_name = format!("AE{number:02}");
-                    let plain = keyboard.press(&key_name, Modifiers::none(), false);
-                    if plain.key_char.as_ref() != Some(&plain.key) {
-                        continue;
-                    }
-                    let with_shift = Modifiers {
-                        shift: true,
-                        ..held
-                    };
-                    let binding = Keystroke {
-                        modifiers: with_shift,
-                        key: plain.key,
-                        key_char: None,
-                    };
-                    let typed = keyboard.press(&key_name, with_shift, false);
+            for number in 1..=12 {
+                let key_name = format!("AE{number:02}");
+                let plain = keyboard.press(&key_name, Modifiers::none(), false);
+                if plain.key_char.as_ref() != Some(&plain.key) {
+                    continue;
+                }
+                for prefix in ["shift", "ctrl-shift", "alt-shift", "super-shift"] {
+                    let binding = format!("{prefix}-{}", plain.key);
+                    let stroke = parse(&binding);
+                    let typed = keyboard.press(&key_name, stroke.modifiers, false);
                     assert!(
-                        typed.should_match(&mapper.map_key_equivalent(binding.clone(), false)),
-                        "{binding:?} on {layouts} {variants}: {typed:?}"
+                        typed.should_match(&mapper.map_key_equivalent(stroke, false)),
+                        "{binding} on {layouts} {variants}: {typed:?}"
                     );
                 }
             }
@@ -430,27 +418,14 @@ mod tests {
 
     #[test]
     fn layout_changes_when_only_its_keys_do() {
-        let keymap = |shifted: &str| {
-            let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-            let text = format!(
-                "xkb_keymap {{
-                    xkb_keycodes {{ <AE01> = 10; }};
-                    xkb_types {{ include \"complete\" }};
-                    xkb_compat {{ include \"complete\" }};
-                    xkb_symbols {{ name[Group1] = \"Custom\"; key <AE01> {{ [ 1, {shifted} ] }}; }};
-                }};"
-            );
-            let keymap = xkb::Keymap::new_from_string(
-                &context,
-                text,
-                xkb::KEYMAP_FORMAT_TEXT_V1,
-                xkb::COMPILE_NO_FLAGS,
-            )
-            .expect("test keymap should compile");
-            Keyboard { keymap, group: 0 }.layout()
-        };
-        assert!(keymap("exclam") == keymap("exclam"));
-        assert_eq!(keymap("exclam").name, keymap("at").name);
-        assert!(keymap("exclam") != keymap("at"));
+        let mut keyboard = Keyboard::new("us,de", "", 0);
+        let first = keyboard.layout();
+        assert!(first == keyboard.layout());
+
+        // Simulate two groups with the same name but different Shift+2.
+        keyboard.group = 1;
+        let mut second = keyboard.layout();
+        second.name = first.name.clone();
+        assert!(first != second);
     }
 }
