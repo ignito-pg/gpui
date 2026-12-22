@@ -15,12 +15,10 @@
 //! and Tailwind-like styling that you can use to build your own custom elements. Div is
 //! constructed by combining these two systems into an all-in-one element.
 
-#[cfg(any(feature = "inspector", debug_assertions))]
-use crate::DivInspectorState;
 use crate::{
     AnyElement, App, Bounds, Display, Edges, Element, ElementId, GlobalElementId, Hitbox,
     ImageCacheProvider, InspectorElementId, InteractiveElement, Interactivity, LayoutId, Overflow,
-    ParentElement, Pixels, Point, Size, StyleRefinement, Styled, Visibility, Window,
+    ParentElement, Pixels, Point, StyleRefinement, Styled, Visibility, Window,
     element::{ElementBox, element_box},
     point,
 };
@@ -219,12 +217,12 @@ impl Element for Div {
         let mut child_max = Point::default();
         self.interactivity
             .update_scroll_anchor(bounds.origin, window);
-        let is_empty = request_layout.child_layout_ids.is_empty();
-        let content_size = if is_empty {
+        self.interactivity.has_div_children = !request_layout.child_layout_ids.is_empty();
+        let content_size = if !self.interactivity.has_div_children {
             if let Some(handle) = &self.interactivity.tracked_scroll_handle {
                 handle.set_children(Vec::new());
             }
-            Size::default()
+            bounds.size
         } else if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
             let mut children = Vec::with_capacity(request_layout.child_layout_ids.len());
             for child_layout_id in &request_layout.child_layout_ids {
@@ -302,19 +300,6 @@ impl Element for Div {
                 hitbox
             },
         );
-
-        #[cfg(any(feature = "inspector", debug_assertions))]
-        if is_empty {
-            window.with_inspector_state(
-                inspector_id,
-                cx,
-                |inspector_state: &mut Option<DivInspectorState>, _window| {
-                    if let Some(inspector_state) = inspector_state {
-                        inspector_state.content_size = bounds.size;
-                    }
-                },
-            );
-        }
 
         if let Some((overflow, viewport)) = reveal_viewport
             && let Some(offset) = &self.interactivity.scroll_offset
@@ -744,9 +729,11 @@ mod tests {
     fn tab_reveals_to_the_inside_of_the_border(cx: &mut TestAppContext) {
         let scroll = ScrollHandle::new();
         let empty = ScrollHandle::new();
+        let icon = ScrollHandle::new();
         let (_, mut cx) = cx.add_window_view(|_, cx| {
             let scroll = scroll.clone();
             let empty = empty.clone();
+            let icon = icon.clone();
             let target = cx.focus_handle().tab_stop(true);
             TabScene(move || {
                 div()
@@ -775,11 +762,20 @@ mod tests {
                             .overflow_y_scroll()
                             .track_scroll(&empty),
                     )
+                    .child(
+                        crate::svg()
+                            .id("icon")
+                            .size(px(100.))
+                            .border_2()
+                            .overflow_y_scroll()
+                            .track_scroll(&icon),
+                    )
             })
         });
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert_eq!(empty.max_offset(), Point::default());
+            assert_eq!(icon.max_offset(), Point::default());
             window.focus_next(cx);
             window.draw(cx).clear(cx);
             assert_eq!(

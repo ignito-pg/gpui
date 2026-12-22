@@ -1940,6 +1940,8 @@ pub struct Interactivity {
     /// was created for the interactive element.
     pub hovered: Option<bool>,
     pub(crate) tooltip_id: Option<TooltipId>,
+    // Only a nonempty div measures its content from the bounds of its children.
+    pub(super) has_div_children: bool,
     pub(super) uniform_scroll_max_y: Option<PrecisePixels>,
     keyboard: Option<ElementBox<KeyboardInteractivity>>,
     drag_drop: Option<ElementBox<DragDropInteractivity>>,
@@ -2311,7 +2313,10 @@ impl Interactivity {
                 .as_ref()
                 .map(|handle| handle.0.borrow_mut());
 
-            let insets = window.element_padding() + window.element_border();
+            let mut insets = window.element_padding();
+            if self.has_div_children {
+                insets = insets + window.element_border();
+            }
             let inset_size = size(insets.left + insets.right, insets.top + insets.bottom);
             // The floating point values produced by Taffy and ours often vary
             // slightly after ~5 decimal places. This can lead to cases where after
