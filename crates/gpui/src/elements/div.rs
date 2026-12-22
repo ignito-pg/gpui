@@ -639,6 +639,7 @@ mod tests {
             window.draw(cx).clear(cx);
             assert_eq!(window.rendered_frame.debug_bounds["target"].top(), px(200.));
             window.focus_next(cx);
+            let mut frames = Vec::new();
             for _ in 0..2 {
                 window.draw(cx).clear(cx);
                 let bounds = window.rendered_frame.debug_bounds["target"];
@@ -647,7 +648,10 @@ mod tests {
                 assert_eq!(hitboxes.len(), 2);
                 assert_eq!(hitboxes[1].bounds, bounds);
                 assert_eq!(bounds.intersect(&hitboxes[1].content_mask.bounds), bounds);
+                frames.push(window.rendered_frame.oracle_snapshot());
             }
+            // Discarding the first pass leaves the same frame as drawing once.
+            assert_eq!(frames[0], frames[1]);
         });
     }
 
@@ -928,6 +932,12 @@ mod tests {
             assert_eq!(*painted_positions.borrow(), [px(180.)]);
             assert_eq!(one_shot_runs.get(), 1);
             assert_eq!(sibling.offset().y, px(0.));
+
+            // Discarding the first pass leaves the same frame as drawing once.
+            let revealed = window.rendered_frame.oracle_snapshot();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert_eq!(revealed, window.rendered_frame.oracle_snapshot());
         });
     }
 
@@ -1128,6 +1138,7 @@ mod tests {
                     Some(true),
                     "scale_factor={scale_factor}"
                 );
+                assert_eq!(handle.0.borrow().base_handle.max_offset().x, px(0.));
 
                 // Starting just shy of the rounded maximum (where the last row
                 // already appears within the unrounded viewport) must still reach
