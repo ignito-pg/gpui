@@ -832,6 +832,7 @@ impl X11Client {
             for x_window in windows_to_refresh {
                 if let Some(window) = self.get_window(x_window) {
                     window.refresh(RequestFrameOptions {
+                        bypass_inactive_throttling: false,
                         require_presentation: true,
                         force_render: false,
                         signal_at: PlatformFrameSignal::capture(Instant::now),
@@ -2108,6 +2109,7 @@ impl X11ClientState {
                             let window = window.window.clone();
                             drop(state);
                             window.refresh(RequestFrameOptions {
+                                bypass_inactive_throttling: false,
                                 require_presentation: false,
                                 force_render: false,
                                 signal_at: PlatformFrameSignal::capture(|| instant),
