@@ -84,7 +84,7 @@ pub(crate) fn shift_is_part_of_key(key: &str) -> bool {
 /// Rewrites bindings such as `alt-shift-1` to the `alt-!` that
 /// `keystroke_from_xkb` reports for that key press.
 #[derive(Default, PartialEq)]
-pub(crate) struct LinuxKeyboardMapper {
+struct LinuxKeyboardMapper {
     shifted_keys: ShiftedKeys,
     /// With several layouts, xkbcommon can take the character from another one
     /// while Ctrl is held.
@@ -95,10 +95,8 @@ pub(crate) struct LinuxKeyboardMapper {
 type ShiftedKeys = FxHashMap<String, String>;
 
 impl PlatformKeyboardMapper for LinuxKeyboardMapper {
-    // Windows moves `use_key_equivalents` bindings to the key in the same place
-    // on a US keyboard. Keystrokes here don't identify one key: on a German
-    // layout both `ß` and `-` are reported as `-`. Moving bindings could make
-    // two of them collide, so they stay on the character they name.
+    // Linux still ignores `use_key_equivalents`. Both ß and - on a German
+    // layout report -, so we can't identify a physical key from that alone.
     fn map_key_equivalent(
         &self,
         mut keystroke: Keystroke,
@@ -126,80 +124,76 @@ impl PlatformKeyboardMapper for LinuxKeyboardMapper {
 #[cfg(any(feature = "wayland", feature = "x11"))]
 impl LinuxKeyboardMapper {
     fn new(keymap: &xkb::Keymap, layout: xkb::LayoutIndex) -> Self {
-        Self {
-            shifted_keys: shifted_keys(keymap, layout, false),
-            shifted_keys_with_control: shifted_keys(keymap, layout, true),
-        }
-    }
-}
-
-#[cfg(any(feature = "wayland", feature = "x11"))]
-fn shifted_keys(keymap: &xkb::Keymap, layout: xkb::LayoutIndex, control: bool) -> ShiftedKeys {
-    use gpui::Modifiers;
-
-    let press = |shift, control| {
-        let mut mask = 0;
-        for (held, name) in [(shift, xkb::MOD_NAME_SHIFT), (control, xkb::MOD_NAME_CTRL)] {
-            if held {
-                mask |= 1 << keymap.mod_get_index(name);
-            }
-        }
-        let mut state = xkb::State::new(keymap);
-        state.update_mask(mask, 0, 0, 0, 0, layout);
-        let modifiers = Modifiers {
-            shift,
-            control,
-            ..Modifiers::none()
+        let mask = |name: &str| 1u32.checked_shl(keymap.mod_get_index(name));
+        let (Some(shift), Some(ctrl)) = (mask(xkb::MOD_NAME_SHIFT), mask(xkb::MOD_NAME_CTRL))
+        else {
+            return Self::default();
         };
-        move |keycode| super::keystroke_from_xkb(&state, modifiers, keycode)
-    };
-    let types_its_key = |typed: &Keystroke| typed.key_char.as_ref() == Some(&typed.key);
-    let text = press(false, false);
-    let shifted_text = press(true, false);
-    let plain = press(false, control);
-    let shifted = press(true, control);
+        let press = |mask| {
+            let mut state = xkb::State::new(keymap);
+            state.update_mask(mask, 0, 0, 0, 0, layout);
+            let modifiers = super::modifiers_from_xkb(&state);
+            move |keycode| super::keystroke_from_xkb(&state, modifiers, keycode)
+        };
+        let plain = press(0);
+        let shifted = press(shift);
+        let control = press(ctrl);
+        let control_shift = press(ctrl | shift);
 
-    let mut keys = ShiftedKeys::default();
-    let mut us_equivalents = ShiftedKeys::default();
-    let mut already_shifted = Vec::new();
-    for keycode in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
-        let keycode = xkb::Keycode::new(keycode);
-        if keymap.num_layouts_for_key(keycode) == 0 {
-            continue;
+        #[derive(Default)]
+        struct Candidates {
+            direct: ShiftedKeys,
+            fallback: ShiftedKeys,
+            symbols: Vec<String>,
         }
-        let text = text(keycode);
-        let shifted_text = shifted_text(keycode);
-        let shifted_key = shifted(keycode).key;
-        let shift_changes_key = plain(keycode).key != shifted_key;
-
-        if shift_is_part_of_key(&text.key) {
-            // A key that types the character wins over one that is only
-            // reported as its US equivalent. US layouts have `<` twice: with
-            // Shift, and without it on the extra key of ISO keyboards.
-            if types_its_key(&text) {
-                if !already_shifted.contains(&text.key) {
-                    keys.entry(text.key).or_insert(shifted_key.clone());
-                }
-            } else if shift_changes_key {
-                us_equivalents
-                    .entry(text.key)
-                    .or_insert(shifted_key.clone());
+        let mut keys = Candidates::default();
+        let mut with_control = Candidates::default();
+        keymap.key_for_each(|_, code| {
+            if keymap.num_layouts_for_key(code) == 0 {
+                return;
             }
-        }
-        if shift_is_part_of_key(&shifted_key) && (shift_changes_key || types_its_key(&shifted_text))
-        {
-            already_shifted.push(shifted_key);
-        }
-    }
+            let text = plain(code);
+            let shifted_text = shifted(code);
+            let direct = text.key_char.as_ref() == Some(&text.key);
+            let shifted_direct = shifted_text.key_char.as_ref() == Some(&shifted_text.key);
+            let record = |keys: &mut Candidates, base: &str, shifted: &str| {
+                if shift_is_part_of_key(&text.key) && (direct || base != shifted) {
+                    let map = if direct {
+                        &mut keys.direct
+                    } else {
+                        &mut keys.fallback
+                    };
+                    map.entry(text.key.clone())
+                        .or_insert_with(|| shifted.to_owned());
+                }
+                if shift_is_part_of_key(shifted) && (shifted_direct || base != shifted) {
+                    keys.symbols.push(shifted.to_owned());
+                }
+            };
+            record(&mut keys, &text.key, &shifted_text.key);
+            record(
+                &mut with_control,
+                &control(code).key,
+                &control_shift(code).key,
+            );
+        });
 
-    for (key, shifted_key) in us_equivalents {
-        keys.entry(key).or_insert(shifted_key);
+        // Prefer a key that types the symbol without Shift, then a US fallback
+        // such as German ö for ;. French digits only occur with Shift.
+        let finish = |mut keys: Candidates| {
+            for (key, shifted) in keys.fallback {
+                keys.direct.entry(key).or_insert(shifted);
+            }
+            for key in keys.symbols {
+                keys.direct.entry(key.clone()).or_insert(key);
+            }
+            keys.direct
+        };
+        Self {
+            shifted_keys: finish(keys),
+            shifted_keys_with_control: finish(with_control),
+        }
     }
-    // Digits need Shift on a French layout, so `alt-shift-1` is `alt-1`.
-    for key in already_shifted {
-        keys.entry(key.clone()).or_insert(key);
-    }
-    keys
 }
 
 #[cfg(all(test, any(feature = "wayland", feature = "x11")))]
@@ -247,10 +241,13 @@ mod tests {
                 (modifiers.shift, xkb::MOD_NAME_SHIFT),
                 (modifiers.control, xkb::MOD_NAME_CTRL),
                 (modifiers.alt, xkb::MOD_NAME_ALT),
+                (modifiers.platform, xkb::MOD_NAME_LOGO),
                 (altgr, xkb::MOD_NAME_ISO_LEVEL3_SHIFT),
             ] {
                 if held {
-                    mask |= 1 << self.keymap.mod_get_index(name);
+                    mask |= 1u32
+                        .checked_shl(self.keymap.mod_get_index(name))
+                        .expect(name);
                 }
             }
             let mut state = xkb::State::new(&self.keymap);
@@ -291,7 +288,9 @@ mod tests {
             (&us, "alt-!", "alt-!", "AE01"),
             (&us, "ctrl-shift-/", "ctrl-?", "AB10"),
             (&us, "ctrl-?", "ctrl-?", "AB10"),
-            (&us, "ctrl-shift-<", "ctrl-<", "AB08"),
+            // The ISO key types < without Shift. Comma types it with Shift.
+            (&us, "ctrl-shift-<", "ctrl->", "LSGT"),
+            (&us, "ctrl-shift-,", "ctrl-<", "AB08"),
             (&us, "ctrl-shift-=", "ctrl-+", "AE12"),
             (&us, "shift-1", "!", "AE01"),
             (&us, "alt-shift-a", "alt-shift-a", "AC01"),
@@ -346,6 +345,7 @@ mod tests {
     fn shift_with_any_number_row_key_matches() {
         for (layouts, variants, group) in LAYOUTS {
             let keyboard = Keyboard::new(layouts, variants, group);
+            let mapper = keyboard.layout().mapper();
             for held in [
                 Modifiers::none(),
                 Modifiers::control(),
@@ -369,7 +369,7 @@ mod tests {
                     };
                     let typed = keyboard.press(&key_name, with_shift, false);
                     assert!(
-                        typed.should_match(&keyboard.load(binding.clone())),
+                        typed.should_match(&mapper.map_key_equivalent(binding.clone(), false)),
                         "{binding:?} on {layouts} {variants}: {typed:?}"
                     );
                 }
@@ -410,31 +410,18 @@ mod tests {
                     ..Modifiers::none()
                 };
                 let state = keyboard.state(modifiers, held & 8 != 0);
-                for keycode in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
-                    let typed = keystroke_from_xkb(&state, modifiers, keycode.into());
-                    // `should_match` accepts the key with every modifier, or
-                    // the typed text with Ctrl and Super only.
-                    let by_key = Keystroke {
+                for code in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
+                    let typed = keystroke_from_xkb(&state, modifiers, code.into());
+                    let binding = Keystroke {
                         key_char: None,
                         ..typed.clone()
                     };
-                    let by_text = typed.key_char.clone().map(|key| Keystroke {
-                        modifiers: Modifiers {
-                            control: modifiers.control,
-                            ..Modifiers::none()
-                        },
-                        key,
-                        key_char: None,
-                    });
-                    for binding in [Some(by_key), by_text].into_iter().flatten() {
-                        let unmapped = KeybindingKeystroke::from_keystroke(binding.clone());
-                        if typed.should_match(&unmapped) {
-                            for use_key_equivalents in [false, true] {
-                                let mapped =
-                                    mapper.map_key_equivalent(binding.clone(), use_key_equivalents);
-                                assert_eq!(mapped, unmapped, "{layouts} {variants}");
-                            }
-                        }
+                    for equivalents in [false, true] {
+                        let target = mapper.map_key_equivalent(binding.clone(), equivalents);
+                        assert!(
+                            typed.should_match(&target),
+                            "{layouts} {variants}: {typed:?}"
+                        );
                     }
                 }
             }
