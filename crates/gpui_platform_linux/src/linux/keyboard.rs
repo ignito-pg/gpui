@@ -146,6 +146,10 @@ impl LinuxKeyboardMapper {
             fallback: ShiftedKeys,
             symbols: Vec<String>,
         }
+        // XKB includes the extra ISO key even on ANSI keyboards. Use its
+        // unshifted symbol only if no other key types it on either level.
+        let iso = keymap.key_by_name("LSGT");
+        let mut iso_symbol = iso.map(|code| plain(code).key);
         let mut keys = Candidates::default();
         let mut with_control = Candidates::default();
         keymap.key_for_each(|_, code| {
@@ -154,10 +158,16 @@ impl LinuxKeyboardMapper {
             }
             let text = plain(code);
             let shifted_text = shifted(code);
+            if Some(code) != iso && shifted_text.key_char == iso_symbol {
+                iso_symbol = None;
+            }
             let direct = text.key_char.as_ref() == Some(&text.key);
             let shifted_direct = shifted_text.key_char.as_ref() == Some(&shifted_text.key);
             let record = |keys: &mut Candidates, base: &str, shifted: &str| {
-                if shift_is_part_of_key(&text.key) && (direct || base != shifted) {
+                if Some(code) != iso
+                    && shift_is_part_of_key(&text.key)
+                    && (direct || base != shifted)
+                {
                     let map = if direct {
                         &mut keys.direct
                     } else {
@@ -177,6 +187,18 @@ impl LinuxKeyboardMapper {
                 &control_shift(code).key,
             );
         });
+
+        if let (Some(code), Some(key)) = (iso, iso_symbol)
+            && shift_is_part_of_key(&key)
+        {
+            keys.direct
+                .entry(key.clone())
+                .or_insert_with(|| shifted(code).key);
+            with_control
+                .direct
+                .entry(key)
+                .or_insert_with(|| control_shift(code).key);
+        }
 
         // Prefer a key that types the symbol without Shift, then a US fallback
         // such as German ö for ;. French digits only occur with Shift.
@@ -279,6 +301,7 @@ mod tests {
         let us = Keyboard::new("us", "", 0);
         let intl = Keyboard::new("us", "intl", 0);
         let german = Keyboard::new("de", "", 0);
+        let turkish = Keyboard::new("tr", "", 0);
         let french = Keyboard::new("fr", "", 0);
         let russian = Keyboard::new("ru", "", 0);
         let us_then_russian = Keyboard::new("us,ru", "", 1);
@@ -288,8 +311,8 @@ mod tests {
             (&us, "alt-!", "alt-!", "AE01"),
             (&us, "ctrl-shift-/", "ctrl-?", "AB10"),
             (&us, "ctrl-?", "ctrl-?", "AB10"),
-            // The ISO key types < without Shift. Comma types it with Shift.
-            (&us, "ctrl-shift-<", "ctrl->", "LSGT"),
+            (&us, "ctrl-shift-<", "ctrl-<", "AB08"),
+            (&us, "ctrl-shift->", "ctrl->", "AB09"),
             (&us, "ctrl-shift-,", "ctrl-<", "AB08"),
             (&us, "ctrl-shift-=", "ctrl-+", "AE12"),
             (&us, "shift-1", "!", "AE01"),
@@ -298,6 +321,9 @@ mod tests {
             (&us, "shift-tab", "shift-tab", "TAB"),
             (&us, "shift-f5", "shift-f5", "FK05"),
             (&intl, "alt-shift-'", "alt-\"", "AC11"),
+            // Turkish Shift+Ç is reported as < but types Ç.
+            (&turkish, "ctrl-shift-<", "ctrl->", "LSGT"),
+            (&german, "ctrl-shift-<", "ctrl->", "LSGT"),
             (&german, "alt-shift-1", "alt-!", "AE01"),
             // `§` is reported by name, which keeps Shift.
             (&german, "alt-shift-3", "alt-shift-section", "AE03"),
@@ -306,6 +332,7 @@ mod tests {
             (&german, "ctrl-shift--", "ctrl-_", "AB10"),
             // `ö` is reported as `;`.
             (&german, "ctrl-shift-;", "ctrl-:", "AC10"),
+            (&french, "ctrl-shift-<", "ctrl->", "LSGT"),
             (&french, "alt-shift-1", "alt-1", "AE01"),
             (&french, "alt-shift-;", "alt-.", "AB08"),
             (&french, "ctrl-shift-a", "ctrl-shift-a", "AD01"),
