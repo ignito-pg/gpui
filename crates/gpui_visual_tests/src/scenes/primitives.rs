@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use crate::{
-    cells::{Grid, label, painted, scene_root},
+    cells::{Grid, label, labeled_row, painted, scene_root},
     scene::{Palette, SceneSpec, element_view},
     scenes::images,
 };
@@ -337,12 +337,14 @@ pub(crate) fn gradients() -> SceneSpec {
          right, as in CSS. Rows: red to blue mixed in sRGB, the same in Oklab (a brighter, more \
          purple middle), and sRGB inside a 16 px corner radius. Two alpha ramps show the \
          checkerboard through transparent-to-accent and through red at 25% opacity to blue at \
-         70%. The remaining rows move the opaque red and blue stops: narrow (45–55%), \
+         70%. Four rows move the opaque red and blue stops: narrow (45–55%), \
          asymmetric (10–60%), inset (25–75%), and hard (both at 50%). Outside the stops, the \
          endpoint colors should hold steady. Coincident stops should meet without a visible \
-         ramp. Below the grid, long strips between nearby dark and light grays reveal banding, \
+         ramp. The last two rows repeat the sRGB ramp in wide and tall rectangles. Diagonal \
+         bands must stay at 45° instead of stretching to follow the box's diagonal. \
+         Below the grid, long strips between nearby dark and light grays reveal banding, \
          and red to green has a muddy brown middle in sRGB and a yellow one in Oklab.",
-        size(px(780.), px(970.)),
+        size(px(780.), px(1114.)),
         |palette, _, cx| {
             let palette = *palette;
             element_view(cx, move |_, _| {
@@ -395,6 +397,17 @@ pub(crate) fn gradients() -> SceneSpec {
                                     Corners::all(px(radius)),
                                     background,
                                 ));
+                            })
+                        }),
+                    );
+                }
+                for (name, width, height) in [("wide", 56., 24.), ("tall", 24., 56.)] {
+                    grid = grid.row(
+                        name,
+                        angles.map(|angle| {
+                            let background = two_stop(angle, red, blue, ColorSpace::Srgb);
+                            shape(width, height, move |bounds, window, _| {
+                                window.paint_quad(filled(bounds, Corners::default(), background));
                             })
                         }),
                     );
@@ -1107,7 +1120,10 @@ pub(crate) fn sprites() -> SceneSpec {
          zone plate of concentric rings minified, where new rings that don't follow the \
          source's are aliasing; and a 64 px field of hues, light at the top and dark at the \
          bottom, with corner radii 0, 8 and full, and in grayscale. Images must not \
-         bleed colors from the atlas at their edges.",
+         bleed colors from the atlas at their edges. SVG text below the grid shows Plex \
+         regular, semibold, italic and monospaced Lilex. Below that, only the digits are \
+         bold Lilex at 12 and 20 px. The two Å│Å samples must match: Plex lacks │, so \
+         the first falls back to Lilex and the second selects it explicitly.",
         size(px(540.), px(560.)),
         |palette, _, cx| {
             let palette = *palette;
@@ -1167,7 +1183,17 @@ pub(crate) fn sprites() -> SceneSpec {
                         "hues 0/r=8/full/gray",
                         ["0", "r=8", "full", "grayscale"].map(hue_cell),
                     );
-                scene_root(&palette, "sprites").child(grid)
+                scene_root(&palette, "sprites")
+                    .child(grid)
+                    .child(labeled_row(
+                        &palette,
+                        "SVG text / fallback",
+                        svg()
+                            .data(images::TEXT_SVG)
+                            .w(px(344.))
+                            .h(px(40.))
+                            .text_color(palette.text),
+                    ))
             })
         },
     )
