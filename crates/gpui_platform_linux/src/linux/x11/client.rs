@@ -1145,9 +1145,7 @@ impl X11Client {
             }
             Event::XkbStateNotify(event) => {
                 let mut state = self.0.borrow_mut();
-                let old_layout = state.xkb.serialize_layout(STATE_LAYOUT_EFFECTIVE);
-                let new_layout = u32::from(event.group);
-                state.xkb.update_mask(
+                let changed = state.xkb.update_mask(
                     event.base_mods.into(),
                     event.latched_mods.into(),
                     event.locked_mods.into(),
@@ -1157,12 +1155,10 @@ impl X11Client {
                 );
                 let modifiers = modifiers_from_xkb(&state.xkb);
                 let capslock = capslock_from_xkb(&state.xkb);
-                if state.last_modifiers_changed_event == modifiers
-                    && state.last_capslock_changed_event == capslock
+                if let Some(focused_window_id) = state.keyboard_focused_window
+                    && (state.last_modifiers_changed_event != modifiers
+                        || state.last_capslock_changed_event != capslock)
                 {
-                    drop(state);
-                } else {
-                    let focused_window_id = state.keyboard_focused_window?;
                     state.modifiers = modifiers;
                     state.last_modifiers_changed_event = modifiers;
                     state.capslock = capslock;
@@ -1176,9 +1172,12 @@ impl X11Client {
                             capslock,
                         },
                     ));
+                } else {
+                    drop(state);
                 }
 
-                if new_layout != old_layout {
+                // Layout changes also apply while another app has focus.
+                if changed & STATE_LAYOUT_EFFECTIVE != 0 {
                     self.handle_keyboard_layout_change();
                 }
             }
