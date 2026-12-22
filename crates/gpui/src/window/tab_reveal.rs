@@ -84,6 +84,6 @@ fn scroll_to_reveal(
 impl Window {
     /// The Tab traversal to reveal in this prepaint, if there is one.
     pub(crate) fn tab_reveal_mut(&mut self) -> Option<&mut TabReveal> {
-        self.tab_reveal.as_mut()
+        self.tab_reveal.as_deref_mut()
     }
 }

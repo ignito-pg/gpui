@@ -920,7 +920,7 @@ struct PrepaintCheckpoint {
     dispatch_updates: usize,
     active_deferred_draws: usize,
     focus: Option<FocusId>,
-    tab_reveal: Option<TabReveal>,
+    tab_reveal: Option<Box<TabReveal>>,
     line_layout_index: LineLayoutIndex,
     a11y: Option<a11y::A11yCheckpoint>,
 }
@@ -992,8 +992,8 @@ impl PrepaintCheckpoint {
             .active_deferred_draws
             .truncate(active_deferred_draws);
         window.rendered_frame.focus = focus;
-        // A list may discard the item that recorded a match and prepaint it again.
-        // `draw_roots` has already taken the reveal when it discards a whole pass.
+        // A list can discard the item that recorded a match. Don't restore a
+        // request cancelled by a focus change during prepaint.
         if window.tab_reveal.is_some() {
             window.tab_reveal = tab_reveal;
         }
@@ -1319,8 +1319,10 @@ pub struct Window {
     pub(crate) prepaint_group_hover: SmallVec<[(SharedString, u32, bool); 2]>,
     content_mask_stack: Vec<ContentMask<Pixels>>,
     requested_autoscroll: Option<Bounds<Pixels>>,
-    /// Set when Tab moves focus, until the next frame has scrolled the target into view.
-    tab_reveal: Option<TabReveal>,
+    /// A traversal during prepaint belongs to the next draw, even on a retry.
+    pending_tab_reveal: bool,
+    /// Only the first prepaint pass collects scroll adjustments.
+    tab_reveal: Option<Box<TabReveal>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
     /// window, so that only actual changes are forwarded (reconfiguring a live
     /// input session can restart the IME connection).
@@ -2496,6 +2498,7 @@ impl Window {
             element_opacity: 1.0,
             prepaint_group_hover: SmallVec::new(),
             requested_autoscroll: None,
+            pending_tab_reveal: false,
             tab_reveal: None,
             last_text_input_configuration: None,
             focused_text_input: None,
@@ -3948,14 +3951,12 @@ impl Window {
         }
         self.can_use_subpixel_rendering = can_use_subpixel_rendering(self.platform_window.as_ref());
         self.invalidate_entities();
-        cx.clear_accessed_entities();
         debug_assert!(self.rendered_entity_stack.is_empty());
         self.invalidator.set_dirty(
             false,
             #[cfg(feature = "profiler")]
             || self.window_profiler.now(),
         );
-        self.requested_autoscroll = None;
 
         // Restore the previously-used input handler back to its owning record so
         // reusing that record keeps the handler intact.
@@ -3969,21 +3970,15 @@ impl Window {
         let previous_window_active = self.rendered_frame.window_active;
         self.rendered_frame.focus = None;
 
-        #[cfg(any(feature = "inspector", debug_assertions))]
-        {
-            self.rendered_frame.next_inspector_instance_ids.clear();
-            self.rendered_frame.inspector_hitboxes.clear();
-        }
-
-        if self.tab_reveal.is_some() {
-            // A cached view would hide the bounds of the focused element inside it.
+        if self.pending_tab_reveal {
+            // Focus changes during drawing skip refresh(). Cached views must
+            // prepaint again to report the new target's bounds.
             self.refreshing = true;
         }
         let full_refresh = self.refreshing;
         let prev_root = self.rendered_frame.records.begin_frame();
         self.rendered_frame.active_deferred_draws.clear();
         self.freed_records.clear();
-        self.rendered_frame.dispatch_tree.deactivate();
 
         self.layout_engine
             .as_mut()
@@ -4003,7 +3998,6 @@ impl Window {
             self.glyph_cache.clear();
         }
         self.draw_roots(cx);
-        self.tab_reveal = None;
 
         self.sweep_freed_records(prev_root);
 
@@ -4241,7 +4235,16 @@ impl Window {
     }
 
     fn prepaint_roots(&mut self, cx: &mut App) -> PrepaintedRoots {
+        // Start each pass with fresh subscriptions, requests and picking IDs.
+        cx.clear_accessed_entities();
+        self.requested_autoscroll = None;
         self.tooltip_bounds.take();
+        self.rendered_frame.dispatch_tree.deactivate();
+        #[cfg(any(feature = "inspector", debug_assertions))]
+        {
+            self.rendered_frame.next_inspector_instance_ids.clear();
+            self.rendered_frame.inspector_hitboxes.clear();
+        }
 
         let _inspector_width: Pixels = rems(30.0).to_pixels(self.rem_size());
         let root_size = {
@@ -4331,12 +4334,17 @@ impl Window {
         let mut discarded_request_layout = Duration::ZERO;
         #[cfg(feature = "profiler")]
         let mut discarded_prepaint = Duration::ZERO;
-        let mut roots = if self.tab_reveal.is_some() {
+        let mut roots = if mem::take(&mut self.pending_tab_reveal) {
             // Both passes need fresh elements: prepaint can consume children and
             // one-shot callbacks.
             self.transact(|window| {
+                window.tab_reveal = Some(Box::default());
                 let roots = window.prepaint_roots(cx);
-                if window.tab_reveal.take().is_some_and(TabReveal::apply) {
+                if window
+                    .tab_reveal
+                    .take()
+                    .is_some_and(|reveal| reveal.apply())
+                {
                     #[cfg(feature = "profiler")]
                     {
                         discarded_request_layout = roots.request_layout;
@@ -4354,17 +4362,7 @@ impl Window {
                 // The rollback keeps element states and `next_frame_callbacks`, so
                 // one-shot initializers (e.g. `use_keyed_state`) don't run again.
                 // Callbacks registered on every prepaint may run for both passes.
-                //
-                // Deferred draws can leave their parent active in the dispatch tree.
-                self.rendered_frame.dispatch_tree.deactivate();
-                #[cfg(any(feature = "inspector", debug_assertions))]
-                {
-                    self.rendered_frame.next_inspector_instance_ids.clear();
-                    self.rendered_frame.inspector_hitboxes.clear();
-                }
-                self.requested_autoscroll = None;
                 self.layout_engine.as_mut().unwrap().clear();
-                cx.clear_accessed_entities();
                 self.prepaint_roots(cx)
             })
         } else {
@@ -12771,6 +12769,91 @@ mod tests {
         view.clone()
             .cached(crate::StyleRefinement::default().size(px(px_size)))
             .into_any_element()
+    }
+
+    #[gpui::test]
+    fn tab_during_reveal_waits_for_the_next_draw(cx: &mut TestAppContext) {
+        let passes = Rc::new(Cell::new(0));
+        let scroll = crate::ScrollHandle::new();
+        let (_, mut cx) = cx.add_window_view(|_, cx| {
+            let passes = passes.clone();
+            let scroll = scroll.clone();
+            let first = cx.focus_handle().tab_stop(true);
+            let last = cx.focus_handle().tab_stop(true);
+            let cached = fn_view(cx, move |_, _| {
+                div().size_full().track_focus(&first).into_any_element()
+            });
+            FnView(Box::new(move |_, _| {
+                let passes = passes.clone();
+                div()
+                    .child(
+                        div()
+                            .on_children_prepainted(move |_, window, cx| {
+                                passes.set(passes.get() + 1);
+                                if passes.get() == 3 {
+                                    window.focus_prev(cx);
+                                }
+                            })
+                            .id("scroll")
+                            .size(px(100.))
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .child(cached_box(&cached, 20.))
+                            .child(div().h(px(180.)))
+                            .child(div().size(px(20.)).track_focus(&last)),
+                    )
+                    .into_any_element()
+            }))
+        });
+        cx.update(|window, cx| {
+            passes.set(0);
+            window.draw(cx).clear(cx);
+            assert_eq!(passes.get(), 1);
+            window.focus_prev(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(passes.get(), 3);
+            assert_eq!(scroll.offset().y, px(-120.));
+            window.draw(cx).clear(cx);
+            assert_eq!(scroll.offset().y, px(0.));
+            assert_eq!(passes.get(), 5);
+        });
+    }
+
+    #[cfg(any(feature = "inspector", debug_assertions))]
+    #[gpui::test]
+    fn tab_reveal_keeps_inspector_ids_stable(cx: &mut TestAppContext) {
+        let (_, mut cx) = cx.add_window_view(|_, cx| {
+            let target = cx.focus_handle().tab_stop(true);
+            FnView(Box::new(move |_, _| {
+                div()
+                    .child(
+                        div()
+                            .id("scroll")
+                            .size(px(100.))
+                            .overflow_y_scroll()
+                            .child(div().h(px(200.)))
+                            .child(div().size(px(20.)).track_focus(&target)),
+                    )
+                    .into_any_element()
+            }))
+        });
+        cx.update(|window, cx| {
+            window.toggle_inspector(cx);
+            window.draw(cx).clear(cx);
+            let ids = |window: &Window| {
+                window
+                    .rendered_frame
+                    .inspector_hitboxes
+                    .values()
+                    .cloned()
+                    .collect::<std::collections::HashSet<_>>()
+            };
+            let before = ids(window);
+            assert!(!before.is_empty());
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(ids(window), before);
+        });
     }
 
     /// Mimics `List` rolling back a first prepaint pass via `Window::transact`

@@ -416,9 +416,12 @@ mod tests {
             let scroll = view.read(cx).scroll.clone();
             let rows = view.read(cx).rows.clone();
             window.draw(cx).clear(cx);
+            let nodes = window.layout_node_count();
             for (ix, row) in rows.iter().enumerate() {
                 window.focus_next(cx);
                 window.draw(cx).clear(cx);
+                // Retrying the same tree should reuse its layout nodes.
+                assert_eq!(window.layout_node_count(), nodes);
                 assert!(row.is_focused(window));
                 assert_eq!(scroll.offset().y, -px(40.) * ix.saturating_sub(4) as f32);
             }
@@ -787,6 +790,32 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tab_reveal_discards_unconsumed_autoscroll(cx: &mut TestAppContext) {
+        let (_, mut cx) = cx.add_window_view(|_, cx| {
+            let target = cx.focus_handle().tab_stop(true);
+            TabScene(move || {
+                div().child(
+                    div()
+                        .on_children_prepainted(|bounds, window, _| {
+                            assert!(window.take_autoscroll().is_none());
+                            window.request_autoscroll(bounds[1]);
+                        })
+                        .id("scroll")
+                        .size(px(100.))
+                        .overflow_y_scroll()
+                        .child(div().h(px(200.)))
+                        .child(div().size(px(20.)).track_focus(&target)),
+                )
+            })
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    #[gpui::test]
     fn tab_reveal_preserves_list_autoscroll(cx: &mut TestAppContext) {
         let state = crate::ListState::new(10, crate::ListAlignment::Top, px(0.));
         let scroll = ScrollHandle::new();
@@ -950,6 +979,7 @@ mod tests {
             })
         });
         let scroll = ScrollHandle::new();
+        let sibling_id = cached_sibling.entity_id();
         let (root, mut cx) = cx.add_window_view(|_, cx| {
             let target = cx.focus_handle().tab_stop(true);
             struct ConditionalView {
@@ -986,11 +1016,15 @@ mod tests {
         });
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            // Tab scrolls the container so the cached sibling is painted in pass 1
+            // Tab scrolls the container so the cached sibling is prepainted in pass 1
             // and omitted in pass 2.
             window.focus_next(cx);
             window.draw(cx).clear(cx);
             assert_eq!(scroll.offset().y, px(-120.));
+
+            // A read in the discarded pass must not subscribe the window.
+            cx.notify(sibling_id);
+            assert!(!window.invalidator.is_dirty());
 
             // Restoring the offset brings the cached sibling back; its discarded
             // pass-1 cache entry must not survive to be reused out of bounds.

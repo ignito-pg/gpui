@@ -185,6 +185,7 @@ impl Window {
 
     /// Move focus to the element associated with the given [`FocusHandle`].
     pub fn focus(&mut self, handle: &FocusHandle, cx: &mut App) {
+        self.pending_tab_reveal = false;
         self.tab_reveal = None;
         if !self.focus_enabled || self.focus == Some(handle.id) {
             return;
@@ -201,6 +202,7 @@ impl Window {
 
     /// Remove focus from all elements within this context's window.
     pub fn blur(&mut self, cx: &mut App) {
+        self.pending_tab_reveal = false;
         self.tab_reveal = None;
         self.clear_pending_keystrokes(cx);
 
@@ -226,7 +228,7 @@ impl Window {
         let previous = self.focus;
         self.focus(handle, cx);
         if self.focus != previous {
-            self.tab_reveal = Some(Default::default());
+            self.pending_tab_reveal = true;
         }
     }
 
