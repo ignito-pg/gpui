@@ -17,7 +17,7 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use gpui::{
-    AnyWindowHandle, AppLifecyclePhase, ClipboardEntry, ClipboardItem, CursorStyle,
+    AnyWindowHandle, AppLifecyclePhase, ClipboardEntry, ClipboardItem, ClipboardKind, CursorStyle,
     ForegroundExecutor, PathPromptOptions, Platform, PlatformDisplay, PlatformKeyboardLayout,
     PlatformTextSystem, PlatformWindow, PowerMode, Result, Task, ThermalState, WindowAppearance,
     WindowParams,
@@ -391,7 +391,8 @@ impl Platform for IosPlatform {
         true // iOS always auto-hides scrollbars
     }
 
-    fn write_to_clipboard(&self, item: ClipboardItem) {
+    fn write_clipboard(&self, kind: ClipboardKind, item: ClipboardItem) {
+        let ClipboardKind::Standard = kind;
         let data = NSMutableDictionary::<NSString, AnyObject>::new();
         if let Some(text) = item.text() {
             data.insert(
@@ -422,7 +423,8 @@ impl Platform for IosPlatform {
         }
     }
 
-    fn read_from_clipboard(&self) -> Option<ClipboardItem> {
+    fn read_clipboard(&self, kind: ClipboardKind) -> Option<ClipboardItem> {
+        let ClipboardKind::Standard = kind;
         let pasteboard = UIPasteboard::generalPasteboard();
         let mut entries = Vec::new();
         // SAFETY: UIKit returns an optional NSString for the first item.

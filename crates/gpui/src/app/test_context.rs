@@ -399,13 +399,11 @@ impl TestAppContext {
         self.run_until_parked()
     }
 
-    /// Dispatches a single keystroke without pumping the scheduler.
+    /// Presses and releases a key without pumping the scheduler. To hold a key down,
+    /// pass a [`KeyDownEvent`](crate::KeyDownEvent) to [`VisualTestContext::simulate_event`].
     #[track_caller]
     pub fn dispatch_keystroke(&mut self, window: AnyWindowHandle, keystroke: Keystroke) {
-        self.update_window(window, |_, window, cx| {
-            window.dispatch_keystroke(keystroke, cx)
-        })
-        .expect("failed to dispatch keystroke to test window");
+        test_input::dispatch_keystroke(self, window, keystroke);
     }
 
     /// Returns a stream of notifications whenever the entity calls [`Context::notify`].
@@ -665,6 +663,9 @@ impl VisualTestContext {
 
     /// Deliver a pending frame before platform input so hit testing uses the
     /// latest layout. Drain ready tasks after dispatch.
+    ///
+    /// The first mouse move hovers the window until it receives a
+    /// [`MouseExitEvent`](crate::MouseExitEvent). Entering and leaving redraw the window.
     #[track_caller]
     pub fn simulate_event<E: InputEvent>(&mut self, event: E) {
         let event = event.to_platform_input();
@@ -736,8 +737,8 @@ impl WindowContext for VisualTestContext {
 mod tests {
     use crate::TestBackgroundExecutorExt as _;
     use crate::{
-        App, AppContext as _, ClipboardItem, EventEmitter, PathPromptOptions, SystemNotification,
-        SystemNotificationAction, SystemNotificationResponse, TestAppContext,
+        App, AppContext as _, ClipboardItem, ClipboardKind, EventEmitter, PathPromptOptions,
+        SystemNotification, SystemNotificationAction, SystemNotificationResponse, TestAppContext,
     };
     use futures::{FutureExt as _, StreamExt as _, stream::FusedStream as _};
     use std::cell::{Cell, RefCell};
@@ -804,6 +805,60 @@ mod tests {
     }
 
     #[test]
+    fn application_receives_opened_urls() {
+        let platform = crate::TestPlatform::new(crate::test::new_scheduler(0).foreground().into());
+        let application = crate::Application::with_platform(platform.clone());
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        application.on_open_urls({
+            let opened = opened.clone();
+            move |urls| opened.borrow_mut().extend(urls)
+        });
+        let mut open_urls = platform
+            .open_urls_callback
+            .take()
+            .expect("the application registers its callback");
+        open_urls(vec!["example://one".into()]);
+        assert_eq!(opened.take(), ["example://one"]);
+    }
+
+    #[gpui::test]
+    async fn credentials_round_trip(cx: &mut TestAppContext) {
+        let (key, other_key) = ("com.example.app:one", "com.example.app:two");
+        let read = |key| cx.read(|cx| cx.read_credentials(key));
+        let write = |key, username, password: &[u8]| {
+            cx.read(|cx| cx.write_credentials(key, username, password))
+        };
+
+        assert_eq!(read(key).await.unwrap(), None);
+        write(key, "alice", b"first").await.unwrap();
+        write(other_key, "carol", b"other").await.unwrap();
+        write(key, "bob", b"second").await.unwrap();
+        assert_eq!(
+            read(key).await.unwrap(),
+            Some(("bob".into(), b"second".to_vec()))
+        );
+
+        cx.read(|cx| cx.delete_credentials(key)).await.unwrap();
+        assert_eq!(read(key).await.unwrap(), None);
+        assert_eq!(
+            read(other_key).await.unwrap(),
+            Some(("carol".into(), b"other".to_vec()))
+        );
+    }
+
+    #[gpui::test]
+    fn unavailable_and_recorded_platform_paths(cx: &mut TestAppContext) {
+        let path = PathBuf::from("/tmp/revealed");
+        assert_eq!(cx.platform().revealed_path(), None);
+        cx.read(|cx| {
+            cx.reveal_path(&path);
+            assert!(cx.app_path().is_err());
+            assert!(cx.path_for_auxiliary_executable("helper").is_err());
+        });
+        assert_eq!(cx.platform().revealed_path(), Some(path));
+    }
+
+    #[test]
     fn embedded_updates_flush_at_the_outermost_scope() {
         let platform = crate::TestPlatform::new(crate::test::new_scheduler(0).foreground().into());
         let mut handle = crate::Application::with_platform(platform).run_embedded(|_| {});
@@ -846,13 +901,16 @@ mod tests {
             .extend(ClipboardItem::new_custom(format.into(), bytes.clone()).entries);
         item.entries.push(String::from("hello é").into());
         cx.update(|cx| {
-            cx.write_to_clipboard(item.clone());
-            let pasted = cx.read_from_clipboard().unwrap();
+            cx.write_clipboard(ClipboardKind::Standard, item.clone());
+            let pasted = cx.read_clipboard(ClipboardKind::Standard).unwrap();
             assert_eq!(pasted, item);
             assert_eq!(pasted.text().as_deref(), Some("hello é"));
             assert_eq!(cx.read_custom_clipboard_format(format), Some(bytes));
             assert_eq!(cx.read_custom_clipboard_format("other"), None);
-            cx.write_to_clipboard(ClipboardItem::new_string("replacement".into()));
+            cx.write_clipboard(
+                ClipboardKind::Standard,
+                ClipboardItem::new_string("replacement".into()),
+            );
             assert_eq!(cx.read_custom_clipboard_format(format), None);
         });
     }
