@@ -3234,7 +3234,7 @@ impl Window {
     }
 
     /// Redraws pending changes before capturing the scene of an offscreen window.
-    #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn capture_screenshot(&mut self, cx: &mut App) -> anyhow::Result<crate::BgraImage> {
         self.draw_if_dirty(cx);
         self.render_to_image()
@@ -3289,7 +3289,7 @@ impl Window {
     /// `display_id` (macOS, Windows, and `TestWindow`), ignored when an
     /// explicit `Some(display_id)` is not currently connected. Ignored while
     /// the window is fullscreen (and while maximized or minimized on Windows,
-    /// or maximized on X11). Platforms that cannot position top-level windows
+    /// or maximized on X11 and `TestWindow`). Platforms that cannot position top-level windows
     /// (such as Wayland, web, and iOS) delegate to [`Self::resize`] when not
     /// fullscreen, which may itself be a no-op (for example on iOS).
     pub fn set_bounds(&mut self, bounds: Bounds<Pixels>, display_id: Option<DisplayId>) {
@@ -8204,7 +8204,10 @@ impl Window {
             const SCROLL_PIXELS_PER_LAYER: f32 = 36.0;
             let delta_y = event
                 .delta
-                .pixel_delta(px(SCROLL_PIXELS_PER_LAYER / SCROLL_LINES))
+                .pixel_delta(
+                    px(SCROLL_PIXELS_PER_LAYER / SCROLL_LINES),
+                    size(px(SCROLL_PIXELS_PER_LAYER), px(SCROLL_PIXELS_PER_LAYER)),
+                )
                 .y;
             inspector.update(cx, |inspector, _cx| {
                 if let Some(depth) = inspector.pick_depth.as_mut() {
@@ -12586,6 +12589,9 @@ mod tests {
             Some(WindowControlArea::Close),
             "the initial paint registers the close button"
         );
+        // Entering the window redraws it without the cache.
+        cx.run_frame();
+        let initial_renders = button.read_with(cx, |button, _| button.renders);
 
         // Redraw the root without invalidating the cached button. Repeat to
         // check that the hitbox is available to the following frame too.
@@ -12595,7 +12601,11 @@ mod tests {
                 .expect("invalidate the root");
             cx.update_window(window.into(), |_, window, cx| {
                 window.draw(cx).clear(cx);
-                assert_eq!(button.read(cx).renders, 1, "the close button is reused");
+                assert_eq!(
+                    button.read(cx).renders,
+                    initial_renders,
+                    "the close button is reused"
+                );
             })
             .expect("redraw the window");
             assert_eq!(
@@ -12686,9 +12696,14 @@ mod tests {
         let handle_position = point(px(1.), px(10.));
         let drag_position = point(px(20.), px(10.));
         let cursor_observer = cx.clone();
+        cx.platform()
+            .expect_window(window.into())
+            .simulate_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: handle_position,
+                ..Default::default()
+            }));
 
         let update_result = cx.update_window(window.into(), |_, window, cx| {
-            window.hovered.set(true);
             window.active.set(true);
             window.draw(cx).clear(cx);
             window.dispatch_event(
@@ -13419,8 +13434,10 @@ mod tests {
                 }))
             }
         });
+        // Entering the window redraws it without the cache.
         cx.simulate_mouse_move(point(px(100.), px(100.)), None, crate::Modifiers::default());
         cx.run_frame();
+        let initial_unrelated_renders = unrelated_renders.get();
 
         // 1. Absent -> present: adding `.group("g")` on the parent invalidates `child` so it binds.
         has_group.set(true);
@@ -13430,7 +13447,7 @@ mod tests {
             .unwrap()
             .update(cx, |_, cx| cx.notify());
         cx.run_frame();
-        assert_eq!(unrelated_renders.get(), 1);
+        assert_eq!(unrelated_renders.get(), initial_unrelated_renders);
         let child_renders_after_bind = child_renders.get();
 
         // 2. Parent redraws with a fresh group HitboxId: `child` reuses & rebinds in place.
@@ -13440,7 +13457,7 @@ mod tests {
             .unwrap()
             .update(cx, |_, cx| cx.notify());
         cx.run_frame();
-        assert_eq!(unrelated_renders.get(), 1);
+        assert_eq!(unrelated_renders.get(), initial_unrelated_renders);
         assert_eq!(child_renders.get(), child_renders_after_bind);
 
         cx.simulate_mouse_move(point(px(10.), px(10.)), None, crate::Modifiers::default());
@@ -13647,6 +13664,40 @@ mod inspector_tests {
                 .expect("close inspector");
             assert_closed_inspector(windows[0].into(), cx);
         }
+    }
+
+    #[gpui::test]
+    fn page_scroll_picks_one_layer_per_page(cx: &mut TestAppContext) {
+        struct NestedLayers;
+
+        impl Render for NestedLayers {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                (0..6).fold(div().size(px(50.)), |child, _| {
+                    div().size(px(50.)).child(child)
+                })
+            }
+        }
+
+        let window = cx.add_window(|_, _| NestedLayers);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.toggle_inspector(cx);
+            window.draw(cx).clear(cx);
+            let position = point(px(25.), px(25.));
+            window.dispatch_mouse_move(position, cx);
+            for (pages, expected_depth) in [(1., 1.), (1., 2.), (-1., 1.)] {
+                window.dispatch_event(
+                    PlatformInput::Scroll(crate::ScrollEvent {
+                        position,
+                        delta: crate::ScrollDelta::Pages(point(0., pages)),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                let inspector = window.inspector.as_ref().expect("open inspector");
+                assert_eq!(inspector.read(cx).pick_depth, Some(expected_depth));
+            }
+        })
+        .expect("scroll through the layers under the cursor");
     }
 
     struct InspectorTestRoot {
