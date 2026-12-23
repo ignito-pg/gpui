@@ -905,13 +905,22 @@ mod tests {
             let pasted = cx.read_clipboard(ClipboardKind::Standard).unwrap();
             assert_eq!(pasted, item);
             assert_eq!(pasted.text().as_deref(), Some("hello é"));
-            assert_eq!(cx.read_custom_clipboard_format(format), Some(bytes));
-            assert_eq!(cx.read_custom_clipboard_format("other"), None);
+            assert_eq!(
+                cx.read_custom_clipboard_format(ClipboardKind::Standard, format),
+                Some(bytes)
+            );
+            assert_eq!(
+                cx.read_custom_clipboard_format(ClipboardKind::Standard, "other"),
+                None
+            );
             cx.write_clipboard(
                 ClipboardKind::Standard,
                 ClipboardItem::new_string("replacement".into()),
             );
-            assert_eq!(cx.read_custom_clipboard_format(format), None);
+            assert_eq!(
+                cx.read_custom_clipboard_format(ClipboardKind::Standard, format),
+                None
+            );
         });
     }
 

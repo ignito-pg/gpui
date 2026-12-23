@@ -1191,11 +1191,14 @@ impl Clipboard {
         self.inner.read(selection, preferences, text_format_atoms)
     }
 
-    pub(crate) fn read_custom_format(&self, format: &str) -> Option<Vec<u8>> {
+    pub(crate) fn read_custom_format(
+        &self,
+        selection: ClipboardKind,
+        format: &str,
+    ) -> Option<Vec<u8>> {
         if format.is_empty() || format.contains('\0') {
             return None;
         }
-        let selection = ClipboardKind::Standard;
         let atom = self
             .inner
             .server
@@ -1209,7 +1212,7 @@ impl Clipboard {
             return None;
         }
         if self.is_owner(selection) {
-            let data = self.inner.clipboard.data.read();
+            let data = self.inner.selection_of(selection).data.read();
             return data
                 .as_ref()?
                 .iter()

@@ -1130,10 +1130,10 @@ impl Platform for LinuxPlatform {
         self.connection.borrow().write_clipboard(kind, item)
     }
 
-    fn read_custom_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
+    fn read_custom_clipboard_format(&self, kind: ClipboardKind, format: &str) -> Option<Vec<u8>> {
         self.connection
             .borrow()
-            .read_custom_clipboard_format(format)
+            .read_custom_clipboard_format(kind, format)
     }
 
     fn set_clipboard_image_preferences(&self, preferences: ClipboardImagePreferences) {

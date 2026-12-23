@@ -272,6 +272,15 @@ impl Clipboard {
         offer.read_bytes(&self.connection, format)
     }
 
+    pub(super) fn read_primary_custom_format(&self, format: &str) -> Option<Vec<u8>> {
+        let offer = self.current_primary_offer.as_ref()?;
+        // Our own primary selection offers only text, like `send_primary`.
+        if !offer.has_mime_type(format) || offer.has_mime_type(&self.self_mime) {
+            return None;
+        }
+        offer.read_bytes(&self.connection, format)
+    }
+
     pub(super) fn read_primary(
         &mut self,
         preferences: &ClipboardImagePreferences,

@@ -181,8 +181,12 @@ impl DisplayConnection {
         dispatch!(self, connection => connection.write_clipboard(kind, item), headless => ())
     }
 
-    pub(crate) fn read_custom_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
-        dispatch!(self, connection => connection.read_custom_clipboard_format(format), headless => None)
+    pub(crate) fn read_custom_clipboard_format(
+        &self,
+        kind: ClipboardKind,
+        format: &str,
+    ) -> Option<Vec<u8>> {
+        dispatch!(self, connection => connection.read_custom_clipboard_format(kind, format), headless => None)
     }
 
     pub(crate) fn read_clipboard(

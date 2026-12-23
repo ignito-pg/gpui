@@ -650,17 +650,15 @@ pub trait Platform: 'static {
     /// Replaces the contents of the given clipboard.
     fn write_clipboard(&self, kind: ClipboardKind, item: ClipboardItem);
 
-    /// Reads a custom format by its native name. Platforms that keep the
-    /// entire item in memory can look it up directly.
-    fn read_custom_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
-        self.read_clipboard(ClipboardKind::Standard)?
-            .into_entries()
-            .find_map(|entry| {
-                let ClipboardEntry::Custom { format: name, data } = entry else {
-                    return None;
-                };
-                (name == format).then_some(data)
-            })
+    /// Reads a custom format from the given clipboard by its native name.
+    /// Platforms that keep the entire item in memory can look it up directly.
+    fn read_custom_clipboard_format(&self, kind: ClipboardKind, format: &str) -> Option<Vec<u8>> {
+        self.read_clipboard(kind)?.into_entries().find_map(|entry| {
+            let ClipboardEntry::Custom { format: name, data } = entry else {
+                return None;
+            };
+            (name == format).then_some(data)
+        })
     }
 
     /// Sets the order for choosing between representations of one clipboard image.

@@ -445,7 +445,8 @@ impl Platform for IosPlatform {
         (!entries.is_empty()).then_some(ClipboardItem { entries })
     }
 
-    fn read_custom_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
+    fn read_custom_clipboard_format(&self, kind: ClipboardKind, format: &str) -> Option<Vec<u8>> {
+        let ClipboardKind::Standard = kind;
         UIPasteboard::generalPasteboard()
             .dataForPasteboardType(&NSString::from_str(format))
             .map(|data| data.to_vec())
