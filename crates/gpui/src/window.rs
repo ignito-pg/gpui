@@ -7526,7 +7526,8 @@ impl Window {
     /// other normal windows, or return to its usual stacking order.
     ///
     /// Supported on macOS, Windows and X11. Other window kinds and platforms
-    /// (including Wayland and the web) ignore the request.
+    /// (including Wayland and the web) ignore the request. Headless windows
+    /// only remember it.
     pub fn set_always_on_top(&self, always_on_top: bool) {
         if self.is_normal {
             self.platform_window.set_always_on_top(always_on_top);
