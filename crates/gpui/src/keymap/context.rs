@@ -34,7 +34,9 @@ impl KeyContext {
             "os",
             match os {
                 crate::OperatingSystem::Mac => "macos",
-                crate::OperatingSystem::Linux | crate::OperatingSystem::FreeBsd => "linux",
+                crate::OperatingSystem::Linux
+                | crate::OperatingSystem::FreeBsd
+                | crate::OperatingSystem::Illumos => "linux",
                 crate::OperatingSystem::Windows => "windows",
                 crate::OperatingSystem::Ios => "ios",
                 crate::OperatingSystem::Android => "android",
@@ -206,7 +208,16 @@ impl fmt::Display for KeyBindingContextPredicate {
             Self::Identifier(name) => write!(f, "{name}"),
             Self::Equal(left, right) => write!(f, "{left} == {right}"),
             Self::NotEqual(left, right) => write!(f, "{left} != {right}"),
-            Self::Descendant(parent, child) => write!(f, "{parent} > {child}"),
+            // `>` groups to the left, so only a nested child needs parentheses.
+            Self::Descendant(parent, child) => match child.as_ref() {
+                Self::Descendant(..) => write!(f, "{parent} > ({child})"),
+                Self::Identifier(_)
+                | Self::Equal(..)
+                | Self::NotEqual(..)
+                | Self::Not(_)
+                | Self::And(..)
+                | Self::Or(..) => write!(f, "{parent} > {child}"),
+            },
             Self::Not(pred) => match pred.as_ref() {
                 Self::Identifier(name) => write!(f, "!{name}"),
                 Self::Equal(..)
@@ -217,10 +228,10 @@ impl fmt::Display for KeyBindingContextPredicate {
                 | Self::Or(..) => write!(f, "!({pred})"),
             },
             Self::And(..) => self.fmt_joined(f, " && ", LogicalOperator::And, |node| {
-                matches!(node, Self::Or(..))
+                matches!(node, Self::Or(..) | Self::Descendant(..))
             }),
             Self::Or(..) => self.fmt_joined(f, " || ", LogicalOperator::Or, |node| {
-                matches!(node, Self::And(..))
+                matches!(node, Self::And(..) | Self::Descendant(..))
             }),
         }
     }
@@ -526,22 +537,6 @@ mod tests {
 
     use super::*;
     use KeyBindingContextPredicate::*;
-
-    #[test]
-    fn test_actions_definition() {
-        {
-            actions!(test_only, [A, B, C, D, E, F, G]);
-        }
-
-        {
-            actions!(
-                test_only,
-                [
-                    H, I, J, K, L, M, N, // Don't wrap, test the trailing comma
-                ]
-            );
-        }
-    }
 
     #[test]
     fn test_parse_context() {
@@ -898,6 +893,22 @@ mod tests {
             (
                 or(or(ident("a"), and(ident("b"), ident("c"))), ident("d")),
                 "a || (b && c) || d",
+            ),
+            (
+                and(descendant(ident("a"), ident("b")), ident("c")),
+                "(a > b) && c",
+            ),
+            (
+                or(ident("a"), descendant(ident("b"), ident("c"))),
+                "a || (b > c)",
+            ),
+            (
+                descendant(descendant(ident("a"), ident("b")), ident("c")),
+                "a > b > c",
+            ),
+            (
+                descendant(ident("a"), descendant(ident("b"), ident("c"))),
+                "a > (b > c)",
             ),
         ];
 

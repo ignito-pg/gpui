@@ -1,10 +1,10 @@
 use crate::{
     Action, AnyWindowHandle, App, AppContext, ApplicationHandle, AssetSource, Bounds, Entity,
     Global, GlobalContext, InputEvent, Keystroke, Modifiers, MouseButton, Pixels, Platform, Point,
-    Render, Result, Size, TestBackgroundExecutorExt as _, VisualTestPlatform, Window, WindowBounds,
-    WindowHandle, WindowOptions,
+    Render, Result, Size, VisualTestPlatform, Window, WindowBounds, WindowHandle, WindowOptions,
     app::{test_context::start_test_app, test_input},
 };
+use gpui_scheduler::TestRuntime;
 use std::{rc::Rc, sync::Arc, time::Duration};
 
 /// A test context that uses native windows and rendering instead of mocked rendering.
@@ -23,6 +23,9 @@ use std::{rc::Rc, sync::Arc, time::Duration};
 /// [`Window::render_to_image`], not from the compositor, so they don't need the window on screen.
 #[derive(Clone)]
 pub struct VisualTestAppContext {
+    /// Declared before `app`, so that tasks release their entity handles before
+    /// the app checks for leaked ones.
+    runtime: Rc<TestRuntime>,
     app: ApplicationHandle,
     platform: Rc<VisualTestPlatform>,
 }
@@ -60,12 +63,17 @@ impl VisualTestAppContext {
         platform: Rc<dyn Platform>,
         asset_source: Arc<dyn AssetSource>,
     ) -> Self {
+        let runtime = Rc::new(crate::test::new_runtime(crate::test::default_seed()));
         let platform = Rc::new(VisualTestPlatform::new(
             platform,
-            crate::test::default_seed(),
+            runtime.scheduler().foreground().into(),
         ));
         let app = start_test_app(platform.clone(), asset_source);
-        Self { app, platform }
+        Self {
+            runtime,
+            app,
+            platform,
+        }
     }
 
     /// Opens a window positioned off-screen for invisible rendering.
@@ -114,14 +122,14 @@ impl VisualTestAppContext {
     /// Runs all pending foreground and background tasks until there's nothing left to do.
     /// This is essential for processing async operations like tooltip timers.
     pub fn run_until_parked(&self) {
-        self.app.background_executor().run_until_parked();
+        self.runtime.scheduler().run();
     }
 
     /// Advances the simulated clock by the given duration and processes any tasks
     /// that become ready. This is essential for testing time-based behaviors like
     /// tooltip delays.
     pub fn advance_clock(&self, duration: Duration) {
-        self.app.background_executor().advance_clock(duration);
+        self.runtime.scheduler().advance_clock(duration);
     }
 
     /// Updates the app state.
@@ -252,7 +260,7 @@ impl VisualTestAppContext {
         predicate: impl Fn(&T) -> bool,
         timeout: Duration,
     ) -> Result<()> {
-        crate::test::wait_for(self.app.background_executor(), timeout, || {
+        crate::test::wait_for(self.runtime.scheduler(), timeout, || {
             self.read(|cx| predicate(entity.read(cx)))
         })
         .await
@@ -294,9 +302,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "failed to dispatch input event to test window: window not found")]
     fn visual_click_on_a_closed_window_panics_but_screenshot_returns_an_error() {
-        let mut cx = VisualTestAppContext::new(TestPlatform::new(
-            crate::test::new_scheduler(0).foreground().into(),
-        ));
+        let runtime = crate::test::new_runtime(0);
+        let mut cx =
+            VisualTestAppContext::new(TestPlatform::new(runtime.scheduler().foreground().into()));
         let window = cx
             .open_offscreen_window_default(|_, app| app.new(|_| Empty))
             .expect("open visual test window")
@@ -305,5 +313,29 @@ mod tests {
             .expect("close visual test window");
         assert!(cx.capture_screenshot(window).is_err());
         cx.simulate_click(window, point(px(10.), px(10.)), Modifiers::none());
+    }
+
+    #[test]
+    fn last_visual_context_cancels_pending_tasks_before_the_leak_check() {
+        let platform_runtime = crate::test::new_runtime(0);
+        let mut cx = VisualTestAppContext::new(TestPlatform::new(
+            platform_runtime.scheduler().foreground().into(),
+        ));
+        let entity = cx.new(|_| ());
+        let (wake, woken) = futures::channel::oneshot::channel::<()>();
+        cx.application_handle()
+            .foreground_executor()
+            .spawn(async move {
+                woken.await.ok();
+                drop(entity);
+            })
+            .detach();
+        cx.run_until_parked();
+
+        let clone = cx.clone();
+        drop(cx);
+        assert!(!wake.is_canceled());
+        drop(clone);
+        assert!(wake.is_canceled());
     }
 }

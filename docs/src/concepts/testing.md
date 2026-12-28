@@ -37,7 +37,9 @@ after the update closure returns, before the next assertion.
 `#[gpui::test]` shuts down the apps it supplies when the test returns. For
 apps you create with `TestAppContext::single()`, a builder or `cx.new_app()`, call
 `cx.quit()` and then `cx.run_until_parked()` outside app updates to run quit
-observers. Dropping the context alone doesn't request shutdown.
+observers. Dropping the context alone doesn't request shutdown. Dropping the
+last context on a standalone scheduler cancels all pending tasks without
+running them.
 
 Cloning a context keeps its app and foreground session. Use `cx.new_app()`
 for a separate app on the same scheduler. Pass `cx.scheduler().clone()` to a
@@ -135,9 +137,9 @@ Use `cx.executor().timer(duration)` with `TestAppContext`, or
 `cx.background_executor().timer(duration)` with `App`, to schedule a timer
 the GPUI test clock can drive. Call `cx.run_until_parked()` on `TestAppContext`
 to start ready tasks without advancing time, then
-`cx.executor().advance_clock(duration)` to move the clock forward.
+`cx.advance_clock(duration)` to move the clock forward.
 
-You can also call `run_until_parked()` on a `VisualTestContext` through
+You can also call both methods on a `VisualTestContext` through
 its `TestAppContext`.
 
 ## Reproduce a failure by seed {#reproduce-a-failure-by-seed}
