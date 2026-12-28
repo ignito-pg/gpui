@@ -1326,19 +1326,27 @@ impl PlatformWindow for WindowsWindow {
             return;
         }
 
-        let hwnd = self.inner.hwnd;
+        let this = Rc::downgrade(&self.inner);
         self.inner
             .resources
             .executor
             .spawn(async move {
+                let Some(this) = this.upgrade() else {
+                    return;
+                };
+                // SAFETY: `GetActiveWindow` queries the calling thread's active window with no pointers.
+                if !this.is_registered() || this.hwnd == unsafe { GetActiveWindow() } {
+                    return;
+                }
                 let info = FLASHWINFO {
                     cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
-                    hwnd,
+                    hwnd: this.hwnd,
                     dwFlags: FLASHW_ALL,
                     uCount: 1,
                     dwTimeout: 0,
                 };
-                unsafe { FlashWindowEx(&info).ok().log_err() };
+                // SAFETY: `this` is registered on this UI thread and `info` lives for the call.
+                let _ = unsafe { FlashWindowEx(&info) };
             })
             .detach();
     }
@@ -1397,12 +1405,19 @@ impl PlatformWindow for WindowsWindow {
             self.state.pending_show.set(Some(SW_SHOWMINNOACTIVE));
             return;
         }
-        let hwnd = self.inner.hwnd;
+        let this = Rc::downgrade(&self.inner);
         self.inner
             .resources
             .executor
             .spawn(async move {
-                unsafe { ShowWindowAsync(hwnd, SW_MINIMIZE).ok().log_err() };
+                let Some(this) = this.upgrade() else {
+                    return;
+                };
+                if !this.is_registered() {
+                    return;
+                }
+                // SAFETY: `this` is registered on this UI thread and the command takes no pointers.
+                unsafe { ShowWindowAsync(this.hwnd, SW_MINIMIZE).ok().log_err() };
             })
             .detach();
     }
@@ -2409,8 +2424,13 @@ fn apply_background_appearance(
         }
     }
 
-    current.set(next);
-    match next {
+    // Below 22621 nothing draws Mica, and the renderer clears a non-opaque window to alpha 0: a black window.
+    let drawn = match next {
+        MicaBackdrop | MicaAltBackdrop if build_number < 22621 => Opaque,
+        _ => next,
+    };
+    current.set(drawn);
+    match drawn {
         Opaque => set_window_composition_attribute(hwnd, build_number, None, 0),
         Transparent => set_window_composition_attribute(hwnd, build_number, None, 2),
         Blurred => set_window_composition_attribute(hwnd, build_number, Some((0, 0, 0, 0)), 4),
@@ -3351,6 +3371,67 @@ mod tests {
     }
 
     #[test]
+    fn mouse_leave_skips_a_closed_window_awaiting_destruction() -> anyhow::Result<()> {
+        use super::{LPARAM, SendMessageW, WPARAM};
+        use gpui::{PlatformInput, WindowBounds};
+        use std::rc::Rc;
+        use windows::Win32::UI::{
+            Controls::WM_MOUSELEAVE,
+            WindowsAndMessaging::{IsWindow, WM_LBUTTONDOWN},
+        };
+
+        let _desktop = private_desktop()?;
+        let platform = Rc::new(crate::WindowsPlatform::for_window_tests()?);
+        inspect_window_on(
+            platform.clone(),
+            WindowBounds::Windowed,
+            None,
+            async move |cx, hwnd, _| {
+                let inner = platform.window_for_test(hwnd).unwrap();
+                let closed = Rc::new(Cell::new(false));
+                let hover_changes = Rc::new(Cell::new(0));
+                let mouse_exits = Rc::new(Cell::new(0));
+                let callbacks = &inner.state.callbacks;
+                callbacks.hovered_status_change.set(Some(Box::new({
+                    let hover_changes = hover_changes.clone();
+                    move |_| hover_changes.update(|count| count + 1)
+                })));
+                // Close from the input callback, as a click handler does. The
+                // platform puts the callback back after the window is dropped.
+                callbacks.input.set(Some(Box::new({
+                    let mut cx = cx.clone();
+                    let closed = closed.clone();
+                    let mouse_exits = mouse_exits.clone();
+                    move |input| {
+                        match input {
+                            PlatformInput::MouseDown(_) => {
+                                let removed = cx.update(|window, _| window.remove_window());
+                                closed.set(removed.is_ok());
+                            }
+                            PlatformInput::MouseExited(_) => mouse_exits.update(|count| count + 1),
+                            _ => {}
+                        }
+                        Default::default()
+                    }
+                })));
+                // SAFETY: The messages carry no pointers and target this thread's window.
+                // Its queued destruction can't run before this task yields.
+                unsafe {
+                    SendMessageW(hwnd, WM_MOUSELEAVE, None, None);
+                    anyhow::ensure!((hover_changes.take(), mouse_exits.take()) == (1, 1));
+
+                    SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(LPARAM(0)));
+                    anyhow::ensure!(closed.get());
+                    anyhow::ensure!(IsWindow(Some(hwnd)).as_bool());
+                    SendMessageW(hwnd, WM_MOUSELEAVE, None, None);
+                }
+                anyhow::ensure!((hover_changes.get(), mouse_exits.get()) == (0, 0));
+                Ok(())
+            },
+        )?
+    }
+
+    #[test]
     fn registry_skips_a_window_destroyed_during_dispatch() -> anyhow::Result<()> {
         use gpui::{AppContext, Empty, WindowBounds, WindowOptions};
         use std::rc::Rc;
@@ -3396,6 +3477,48 @@ mod tests {
                     anyhow::ensure!(Rc::ptr_eq(window, &registry.get(hwnd).unwrap()));
                     anyhow::ensure!(vsync.contains(hwnd));
                 }
+                Ok(())
+            },
+        )?
+    }
+
+    #[test]
+    fn hit_test_skips_a_closed_window_awaiting_destruction() -> anyhow::Result<()> {
+        use super::{LPARAM, SendMessageW};
+        use gpui::{WindowBounds, WindowControlArea};
+        use std::rc::Rc;
+        use windows::Win32::UI::WindowsAndMessaging::{IsWindow, WM_NCHITTEST};
+
+        let platform = Rc::new(crate::WindowsPlatform::for_window_tests()?);
+        inspect_window_on(
+            platform.clone(),
+            WindowBounds::Windowed,
+            None,
+            async move |cx, hwnd, _| {
+                let inner = platform.window_for_test(hwnd).unwrap();
+                let hit_tests = Rc::new(Cell::new(0));
+                inner
+                    .state
+                    .callbacks
+                    .hit_test_window_control
+                    .set(Some(Box::new({
+                        let hit_tests = hit_tests.clone();
+                        move || {
+                            hit_tests.update(|count| count + 1);
+                            Some(WindowControlArea::Close)
+                        }
+                    })));
+                // SAFETY: The message carries coordinates and targets this thread's live window.
+                unsafe {
+                    SendMessageW(hwnd, WM_NCHITTEST, None, Some(LPARAM(0)));
+                    anyhow::ensure!(hit_tests.take() == 1);
+
+                    // Removing the window unregisters it before its queued destruction runs.
+                    cx.update(|window, _| window.remove_window())?;
+                    anyhow::ensure!(IsWindow(Some(hwnd)).as_bool());
+                    SendMessageW(hwnd, WM_NCHITTEST, None, Some(LPARAM(0)));
+                }
+                anyhow::ensure!(hit_tests.get() == 0);
                 Ok(())
             },
         )?
@@ -4520,6 +4643,27 @@ mod tests {
         })?;
         assert_eq!(before?, DWMSBT_MAINWINDOW);
         assert_eq!(after?, DWMSBT_NONE);
+        Ok(())
+    }
+
+    #[test]
+    fn a_mica_request_below_build_22621_leaves_the_window_opaque() -> anyhow::Result<()> {
+        use gpui::WindowBackgroundAppearance::{
+            MicaAltBackdrop, MicaBackdrop, Opaque, Transparent,
+        };
+
+        let reported = with_custom_title_bar(|_, hwnd, _, platform| {
+            let state = &platform
+                .window_for_test(hwnd)
+                .unwrap()
+                .state
+                .background_appearance;
+            [MicaBackdrop, MicaAltBackdrop, Transparent].map(|requested| {
+                super::apply_background_appearance(hwnd, 19045, state, requested).unwrap();
+                state.get()
+            })
+        })?;
+        assert_eq!(reported, [Opaque, Opaque, Transparent]);
         Ok(())
     }
 

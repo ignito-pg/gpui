@@ -1,7 +1,7 @@
-use anyhow::{Context as _, Result};
-pub use gpui_macros::Action;
-use gpui_util::collections::{FxHashMap, TypeIdHashMap};
 pub use no_action::{NoAction, Unbind, is_no_action, is_unbind};
+
+use anyhow::{Context as _, Result};
+use gpui_util::collections::{FxHashMap, TypeIdHashMap};
 use serde_json::json;
 use std::{
     any::{Any, TypeId},
@@ -67,7 +67,7 @@ macro_rules! actions {
 ///
 /// The derive macro for `Action` requires that the type implement `Clone` and `PartialEq`. It also
 /// requires `serde::Deserialize` and `schemars::JsonSchema` unless `#[action(no_json)]` is
-/// specified or the action is a unit struct.
+/// specified or the action is a struct without fields.
 ///
 /// Multiple arguments separated by commas may be specified in `#[action(...)]`:
 ///

@@ -31,6 +31,7 @@ image = [
 test-support = [
     "headless-renderer",
     "bench_metrics?/test-support",
+    "gpui_scheduler/test-support",
     "http_client/test-support",
     "wayland",
     "x11",
@@ -67,7 +68,6 @@ path = "src/gpui.rs"
 [dependencies]
 accesskit.workspace = true
 anyhow.workspace = true
-async-task.workspace = true
 backtrace.workspace = true
 bitflags.workspace = true
 
