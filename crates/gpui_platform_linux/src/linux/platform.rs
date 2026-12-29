@@ -46,6 +46,8 @@ pub(crate) const SCROLL_LINES: f32 = 3.0;
 pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(crate) const DOUBLE_CLICK_DISTANCE: Pixels = px(5.0);
+
+#[cfg(feature = "keyring")]
 const CREDENTIAL_KEY_ATTRIBUTE: &str = "credential-key";
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -1049,6 +1051,12 @@ impl Platform for LinuxPlatform {
         self.with_common(|common| common.auto_hide_scrollbars)
     }
 
+    #[cfg(not(feature = "keyring"))]
+    fn write_credentials(&self, _key: &str, _username: &str, _password: &[u8]) -> Task<Result<()>> {
+        keyring_disabled()
+    }
+
+    #[cfg(feature = "keyring")]
     fn write_credentials(&self, key: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
         let key = key.to_string();
         let username = username.to_string();
@@ -1069,6 +1077,12 @@ impl Platform for LinuxPlatform {
         })
     }
 
+    #[cfg(not(feature = "keyring"))]
+    fn read_credentials(&self, _key: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
+        keyring_disabled()
+    }
+
+    #[cfg(feature = "keyring")]
     fn read_credentials(&self, key: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
         let key = key.to_string();
         let executor = self.foreground_executor().background_executor();
@@ -1092,6 +1106,12 @@ impl Platform for LinuxPlatform {
         })
     }
 
+    #[cfg(not(feature = "keyring"))]
+    fn delete_credentials(&self, _key: &str) -> Task<Result<()>> {
+        keyring_disabled()
+    }
+
+    #[cfg(feature = "keyring")]
     fn delete_credentials(&self, key: &str) -> Task<Result<()>> {
         let key = key.to_string();
         let executor = self.foreground_executor().background_executor();
@@ -1149,6 +1169,15 @@ impl Platform for LinuxPlatform {
     }
 
     fn add_recent_document(&self, _path: &Path) {}
+}
+
+#[cfg(not(feature = "keyring"))]
+fn keyring_disabled<T>() -> Task<Result<T>> {
+    let error = std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "credential storage is unsupported without the `keyring` feature",
+    );
+    Task::ready(Err(error.into()))
 }
 
 /// Opens `target` with the first of the desktop's launchers that succeeds. Returns whether one
@@ -2169,6 +2198,33 @@ mod display_mode_tests {
                         ))
                     });
                     assert_error_contains(attach.await, "failed to connect to Wayland compositor");
+                })
+            },
+        );
+    }
+
+    #[cfg(not(feature = "keyring"))]
+    #[test]
+    fn credentials_are_unsupported_without_keyring() {
+        run_scenario(
+            "credentials_are_unsupported_without_keyring",
+            WindowingModes::HEADLESS,
+            |cx| {
+                Box::pin(async move {
+                    let key = "com.example.app:test";
+                    let write = cx.update(|cx| cx.write_credentials(key, "alice", b"test"));
+                    let read = cx.update(|cx| cx.read_credentials(key));
+                    let delete = cx.update(|cx| cx.delete_credentials(key));
+
+                    for error in [
+                        write.await.unwrap_err(),
+                        read.await.unwrap_err(),
+                        delete.await.unwrap_err(),
+                    ] {
+                        let error = error.downcast::<std::io::Error>().unwrap();
+                        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+                        assert!(error.to_string().contains("keyring"));
+                    }
                 })
             },
         );
