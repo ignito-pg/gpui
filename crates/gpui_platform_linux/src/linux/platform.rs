@@ -829,7 +829,10 @@ impl Platform for LinuxPlatform {
         #[cfg(any(feature = "wayland", feature = "x11"))]
         let (identifier, directory) = (
             self.connection.borrow().window_identifier(),
-            options.resolve_starting_directory(&self.foreground_executor().background_executor()),
+            portal_starting_directory(
+                options.starting_directory,
+                &self.foreground_executor().background_executor(),
+            ),
         );
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -1154,6 +1157,23 @@ impl Platform for LinuxPlatform {
     }
 
     fn add_recent_document(&self, _path: &Path) {}
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn portal_starting_directory(
+    directory: Option<PathBuf>,
+    executor: &BackgroundExecutor,
+) -> Task<Option<PathBuf>> {
+    let Some(directory) = directory else {
+        return Task::ready(None);
+    };
+    executor.spawn_blocking(move || {
+        // The portal runs in a different process. Resolve relative paths here
+        // and omit the hint if the directory can't be opened.
+        let directory = std::path::absolute(directory).ok()?;
+        directory.read_dir().ok()?;
+        Some(directory)
+    })
 }
 
 /// Opens `target` with the first of the desktop's launchers that succeeds. Returns whether one
@@ -1748,6 +1768,27 @@ async fn await_idle_sleep_prevention(
 mod tests {
     use super::*;
     use gpui::{Point, px};
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[gpui::test]
+    async fn portal_starting_directory_uses_absolute_readable_folders(
+        executor: BackgroundExecutor,
+    ) {
+        assert_eq!(
+            portal_starting_directory(Some(PathBuf::from(".")), &executor).await,
+            Some(env::current_dir().unwrap())
+        );
+
+        let file = env::current_exe().unwrap();
+        for directory in [
+            None,
+            Some(file.join("missing")),
+            Some(file),
+            Some(PathBuf::from("bad\0path")),
+        ] {
+            assert_eq!(portal_starting_directory(directory, &executor).await, None);
+        }
+    }
 
     #[test]
     fn power_mode_callbacks_can_reenter_and_replace_themselves() -> anyhow::Result<()> {

@@ -1468,28 +1468,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_path_prompt_starting_directory(cx: &mut TestAppContext) {
-        let directory = std::env::current_dir().unwrap();
-        let file = std::env::current_exe().unwrap();
-        let mut options = PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            starting_directory: Some(directory.clone()),
-            prompt: None,
-        };
-        let executor = cx.background_executor();
-        assert_eq!(
-            options.resolve_starting_directory(executor).await,
-            Some(directory)
-        );
-        for path in [file.join("missing"), file] {
-            options.starting_directory = Some(path);
-            assert_eq!(options.resolve_starting_directory(executor).await, None);
-        }
-    }
-
-    #[gpui::test]
     async fn test_simulate_path_prompt_cancellation(cx: &mut TestAppContext) {
         let receiver = cx.update(|cx| {
             cx.prompt_for_paths(PathPromptOptions {
