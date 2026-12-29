@@ -32,9 +32,9 @@ use windows::{
             },
             Shell::{
                 Common::COMDLG_FILTERSPEC, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
-                FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog,
-                IShellItem, SHCreateItemFromParsingName, SHELLFLAGSTATE, SHGetSettings,
-                SIGDN_FILESYSPATH, SSF_SHOWEXTENSIONS,
+                FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog,
+                IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, SHELLFLAGSTATE,
+                SHGetSettings, SIGDN_FILESYSPATH, SSF_SHOWEXTENSIONS,
             },
             WindowsAndMessaging::*,
         },
@@ -318,6 +318,12 @@ fn file_open_dialog(options: PathPromptOptions, window: HWND) -> Result<Option<V
     let folder_dialog: IFileOpenDialog =
         unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)? };
 
+    if let Some(directory) = options.starting_directory
+        && directory.read_dir().is_ok()
+    {
+        set_dialog_folder(&folder_dialog, &directory).log_err();
+    }
+
     let mut dialog_options = FOS_FILEMUSTEXIST;
     if options.multiple {
         dialog_options |= FOS_ALLOWMULTISELECT;
@@ -366,6 +372,28 @@ fn file_open_dialog(options: PathPromptOptions, window: HWND) -> Result<Option<V
     Ok(Some(paths))
 }
 
+fn set_dialog_folder(dialog: &IFileDialog, directory: &Path) -> Result<()> {
+    if !directory.as_os_str().is_empty()
+        && let Some(full_path) = directory
+            .canonicalize()
+            .context("failed to canonicalize directory")
+            .log_err()
+    {
+        let full_path = dunce::simplified(&full_path);
+        // SAFETY: The path is null-terminated and lives through the synchronous parsing call.
+        let path_item: IShellItem =
+            unsafe { SHCreateItemFromParsingName(&HSTRING::from(full_path), None)? };
+        // SAFETY: Both COM objects belong to this dialog thread.
+        unsafe {
+            dialog
+                .SetFolder(&path_item)
+                .context("failed to set dialog folder")
+                .log_err()
+        };
+    }
+    Ok(())
+}
+
 enum SaveExtension {
     HiddenSuggestion,
     ExplicitFilters { fallback: Option<PCWSTR> },
@@ -391,26 +419,7 @@ fn file_save_dialog(options: NewPathPromptOptions, window: HWND) -> Result<Optio
 
     // SAFETY: show_dialog initialized the dialog thread's COM apartment.
     let dialog: IFileSaveDialog = unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL)? };
-    let directory = &options.directory;
-    if !directory.to_string_lossy().is_empty()
-        && let Some(full_path) = directory
-            .canonicalize()
-            .context("failed to canonicalize directory")
-            .log_err()
-    {
-        let full_path = dunce::simplified(&full_path);
-        let full_path_string = full_path.display().to_string();
-        // SAFETY: The path is null-terminated and lives through the synchronous parsing call.
-        let path_item: IShellItem =
-            unsafe { SHCreateItemFromParsingName(&HSTRING::from(full_path_string), None)? };
-        // SAFETY: Both COM objects belong to this dialog thread.
-        unsafe {
-            dialog
-                .SetFolder(&path_item)
-                .context("failed to set dialog folder")
-                .log_err()
-        };
-    }
+    set_dialog_folder(&dialog, &options.directory)?;
 
     let suggested_name = options.suggested_name.as_deref();
     let set_file_name = || {
@@ -633,6 +642,7 @@ mod tests {
             files: true,
             directories: false,
             multiple: false,
+            starting_directory: None,
             prompt: None,
             filters: vec![],
         };

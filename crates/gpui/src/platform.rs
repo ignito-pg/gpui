@@ -3490,6 +3490,9 @@ pub struct PathPromptOptions {
     pub directories: bool,
     /// Should the prompt allow multiple files to be selected?
     pub multiple: bool,
+    /// Suggests where the file picker should open. The platform may ignore
+    /// this hint. Use `None` to keep the platform default.
+    pub starting_directory: Option<PathBuf>,
     /// The prompt to show to a user when selecting a path
     pub prompt: Option<SharedString>,
     /// File types to offer. Leave empty for the platform default.
