@@ -768,8 +768,9 @@ impl WindowContext for VisualTestContext {
 mod tests {
     use crate::TestBackgroundExecutorExt as _;
     use crate::{
-        App, AppContext as _, EventEmitter, PathPromptOptions, SystemNotification,
-        SystemNotificationAction, SystemNotificationResponse, TestAppContext,
+        App, AppContext as _, EventEmitter, FileTypeFilter, NewPathPromptOptions,
+        PathPromptOptions, SystemNotification, SystemNotificationAction,
+        SystemNotificationResponse, TestAppContext,
     };
     use futures::{FutureExt as _, StreamExt as _, stream::FusedStream as _};
     use std::cell::{Cell, RefCell};
@@ -1441,12 +1442,14 @@ mod tests {
     async fn test_simulate_path_prompt_response(cx: &mut TestAppContext) {
         assert!(!cx.platform().did_prompt_for_paths());
 
+        let filter = FileTypeFilter::new("Text", &["txt"]).unwrap();
         let receiver = cx.update(|cx| {
             cx.prompt_for_paths(PathPromptOptions {
-                files: false,
+                files: true,
                 directories: true,
                 multiple: true,
                 prompt: None,
+                filters: vec![filter.clone()],
             })
         });
         assert!(cx.platform().did_prompt_for_paths());
@@ -1455,6 +1458,7 @@ mod tests {
         cx.platform().simulate_path_prompt_response({
             let selected = selected.clone();
             move |options| {
+                assert_eq!(options.filters, [filter]);
                 assert!(options.multiple);
                 Some(selected)
             }
@@ -1466,6 +1470,45 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn save_prompt_preserves_options_and_selection(cx: &mut TestAppContext) {
+        let directory = PathBuf::from("/projects");
+        let filters = vec![
+            FileTypeFilter::new("Images", &["png", "jpg"]).unwrap(),
+            FileTypeFilter::new("All files", &[]).unwrap(),
+        ];
+        let receiver = cx.update(|cx| {
+            cx.prompt_for_new_path_with_options(NewPathPromptOptions {
+                directory: directory.clone(),
+                suggested_name: Some("drawing.png".into()),
+                filters: filters.clone(),
+            })
+        });
+        cx.platform().simulate_new_path_prompt_response(|options| {
+            assert_eq!(options.directory, directory);
+            assert_eq!(options.suggested_name.as_deref(), Some("drawing.png"));
+            assert_eq!(options.filters, filters);
+            Some(directory.join("other.jpg"))
+        });
+        assert_eq!(
+            receiver.await.unwrap().unwrap(),
+            Some(directory.join("other.jpg"))
+        );
+    }
+
+    #[gpui::test]
+    async fn save_prompt_without_options_keeps_the_platform_default(cx: &mut TestAppContext) {
+        let directory = PathBuf::from("/projects");
+        let receiver = cx.update(|cx| cx.prompt_for_new_path(&directory, Some("notes")));
+        cx.platform().simulate_new_path_prompt_response(|options| {
+            assert_eq!(options.directory, directory);
+            assert_eq!(options.suggested_name.as_deref(), Some("notes"));
+            assert!(options.filters.is_empty());
+            None
+        });
+        assert_eq!(receiver.await.unwrap().unwrap(), None);
+    }
+
+    #[gpui::test]
     async fn test_simulate_path_prompt_cancellation(cx: &mut TestAppContext) {
         let receiver = cx.update(|cx| {
             cx.prompt_for_paths(PathPromptOptions {
@@ -1473,6 +1516,7 @@ mod tests {
                 directories: false,
                 multiple: false,
                 prompt: None,
+                filters: vec![],
             })
         });
 
