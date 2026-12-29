@@ -126,7 +126,8 @@ impl Element for Svg {
             global_id,
             inspector_id,
             bounds,
-            bounds.size,
+            // Scroll clamping adds the padding, and an SVG has no children to scroll.
+            Default::default(),
             window,
             cx,
             |_, _, hitbox, _, _| hitbox,
@@ -501,7 +502,7 @@ mod tests {
         });
         cx.run_until_parked();
         let pose_after = move |advance: Duration| {
-            cx.executor().advance_clock(advance);
+            cx.advance_clock(advance);
             cx.update(|window, cx| {
                 window.run_next_frame_callbacks(cx);
                 window.advance_scene_animations(cx);
