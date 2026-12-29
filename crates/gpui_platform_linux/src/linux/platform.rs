@@ -1771,6 +1771,7 @@ async fn await_idle_sleep_prevention(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(feature = "wayland", feature = "x11"))]
     use gpui::{Point, px};
 
     #[test]
@@ -1898,6 +1899,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(feature = "wayland", feature = "x11"))]
     #[test]
     fn test_is_within_click_distance() {
         let zero = Point::new(px(0.0), px(0.0));
