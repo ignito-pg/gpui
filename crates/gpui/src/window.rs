@@ -4,6 +4,7 @@ mod focus;
 mod frame_records;
 mod image_atlas;
 mod native_view;
+mod pointer;
 mod prompts;
 mod replay;
 mod style;
@@ -104,6 +105,7 @@ use frame_records::{
 };
 use image_atlas::{ImageTileKey, MAX_INACTIVE_IMAGE_ATLAS_BYTES, WindowImageAtlasCache};
 use native_view::NativeViewState;
+use pointer::Pointer;
 use tab_reveal::TabReveal;
 use tab_stop::TabStopMap;
 
@@ -1281,7 +1283,7 @@ pub struct Window {
     focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
     focus_lost_path: SmallVec<[FocusId; 8]>,
     default_prevented: bool,
-    mouse_position: Point<Pixels>,
+    pointer: Pointer,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
     capslock: Capslock,
@@ -1745,7 +1747,6 @@ impl Window {
 
         let display_id = platform_window.display().map(|display| display.id());
         let sprite_atlas = platform_window.sprite_atlas();
-        let mouse_position = platform_window.mouse_position();
         let modifiers = platform_window.modifiers();
         let capslock = platform_window.capslock();
         let content_size = platform_window.content_size();
@@ -1760,6 +1761,14 @@ impl Window {
         #[cfg(feature = "profiler")]
         profiler::journal::record_window_visibility(handle.window_id(), visibility);
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
+        let mouse_position = platform_window.mouse_position();
+        let pointer = if hovered.get() {
+            Pointer::Inside(mouse_position)
+        } else {
+            Pointer::Outside {
+                last_position: mouse_position,
+            }
+        };
         let needs_present = Rc::new(Cell::new(false));
         let scene_animation_interval = Rc::new(Cell::new(None::<Duration>));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
@@ -2318,6 +2327,13 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, _| {
                         window.hovered.set(active);
+                        // A mouse move doesn't always follow when the pointer
+                        // enters. Leaving is handled by `MouseExited`.
+                        if active {
+                            window
+                                .pointer
+                                .move_to(window.platform_window.mouse_position());
+                        }
                         window.refresh();
                     })
                     .with_context(|| {
@@ -2343,11 +2359,17 @@ impl Window {
         });
         platform_window.on_hit_test_window_control({
             let mut cx = cx.to_async();
-            Box::new(move || {
+            Box::new(move |position| {
                 handle
                     .update(&mut cx, |_, window, _cx| {
-                        for (area, hitbox_id) in &window.rendered_frame.window_control_hitboxes {
-                            if window.mouse_hit_test.ids.contains(hitbox_id) {
+                        let frame = &window.rendered_frame;
+                        if frame.window_control_hitboxes.is_empty() {
+                            return None;
+                        }
+                        // WM_NCHITTEST can precede the corresponding mouse move.
+                        let hit_test = frame.hit_test(position);
+                        for (area, hitbox_id) in &frame.window_control_hitboxes {
+                            if hit_test.ids.contains(hitbox_id) {
                                 return Some(*area);
                             }
                         }
@@ -2454,7 +2476,7 @@ impl Window {
             focus_lost_listeners: SingleSubscriberSet::new(),
             focus_lost_path: SmallVec::new(),
             default_prevented: true,
-            mouse_position,
+            pointer,
             mouse_hit_test: HitTest::default(),
             modifiers,
             capslock,
@@ -2620,7 +2642,7 @@ impl Window {
             "is_fullscreen": platform_window.is_fullscreen(),
             "is_maximized": platform_window.is_maximized(),
             "mouse_position": {
-                "cached": self.mouse_position,
+                "cached": self.pointer.last_position(),
                 "platform": platform_window.mouse_position(),
             },
             "modifiers": {
@@ -3061,7 +3083,8 @@ impl Window {
         }
         self.viewport_size = self.platform_window.content_size();
         cx.sync_window_update_display(self);
-        self.mouse_position = self.platform_window.mouse_position();
+        self.pointer
+            .sync_position(self.platform_window.mouse_position());
 
         self.refresh();
 
@@ -3803,7 +3826,15 @@ impl Window {
 
     /// The position of the mouse relative to the window.
     pub fn mouse_position(&self) -> Point<Pixels> {
-        self.mouse_position
+        self.pointer.last_position()
+    }
+
+    /// The hitboxes under the pointer in the rendered frame.
+    fn pointer_hit_test(&self) -> HitTest {
+        self.pointer
+            .position()
+            .map(|position| self.rendered_frame.hit_test(position))
+            .unwrap_or_default()
     }
 
     /// Captures the pointer for the given hitbox. While captured, all mouse move and mouse up
@@ -4001,7 +4032,7 @@ impl Window {
             .records
             .reconcile_native_view_hitboxes(&kept)
         {
-            self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position);
+            self.mouse_hit_test = self.pointer_hit_test();
         }
 
         self.invalidator.set_phase(DrawPhase::Focus);
@@ -4297,7 +4328,7 @@ impl Window {
         };
 
         self.rendered_frame.records.prepare_native_view_hitboxes();
-        self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position);
+        self.mouse_hit_test = self.pointer_hit_test();
 
         // Now actually paint the elements.
         #[cfg(feature = "profiler")]
@@ -6542,25 +6573,27 @@ impl Window {
         // Handlers may set this to true by calling `prevent_default`.
         self.default_prevented = false;
 
+        let mut pointer_left = false;
         let event = match event {
             // Track the mouse position with our own state, since accessing the platform
             // API for the mouse position can only occur on the main thread.
             PlatformInput::MouseMove(mouse_move) => {
-                self.mouse_position = mouse_move.position;
+                self.pointer.move_to(mouse_move.position);
                 self.modifiers = mouse_move.modifiers;
                 PlatformInput::MouseMove(mouse_move)
             }
             PlatformInput::MouseDown(mouse_down) => {
-                self.mouse_position = mouse_down.position;
+                self.pointer.move_to(mouse_down.position);
                 self.modifiers = mouse_down.modifiers;
                 PlatformInput::MouseDown(mouse_down)
             }
             PlatformInput::MouseUp(mouse_up) => {
-                self.mouse_position = mouse_up.position;
+                self.pointer.move_to(mouse_up.position);
                 self.modifiers = mouse_up.modifiers;
                 PlatformInput::MouseUp(mouse_up)
             }
             PlatformInput::MouseExited(mouse_exited) => {
+                pointer_left = true;
                 self.modifiers = mouse_exited.modifiers;
                 PlatformInput::MouseExited(mouse_exited)
             }
@@ -6573,12 +6606,12 @@ impl Window {
                 PlatformInput::ModifiersChanged(modifiers_changed)
             }
             PlatformInput::Scroll(scroll_wheel) => {
-                self.mouse_position = scroll_wheel.position;
+                self.pointer.move_to(scroll_wheel.position);
                 self.modifiers = scroll_wheel.modifiers;
                 PlatformInput::Scroll(scroll_wheel)
             }
             PlatformInput::Pinch(pinch) => {
-                self.mouse_position = pinch.position;
+                self.pointer.move_to(pinch.position);
                 self.modifiers = pinch.modifiers;
                 PlatformInput::Pinch(pinch)
             }
@@ -6586,7 +6619,7 @@ impl Window {
             // to internal drag and drop events.
             PlatformInput::FileDrop(file_drop) => match file_drop {
                 FileDropEvent::Entered { position, paths } => {
-                    self.mouse_position = position;
+                    self.pointer.move_to(position);
                     cx.enter_platform_file_drag(self.handle.window_id(), position, paths);
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
@@ -6595,7 +6628,7 @@ impl Window {
                     })
                 }
                 FileDropEvent::Pending { position } => {
-                    self.mouse_position = position;
+                    self.pointer.move_to(position);
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
                         pressed_button: Some(MouseButton::Left),
@@ -6604,7 +6637,7 @@ impl Window {
                 }
                 FileDropEvent::Submit { position } => {
                     cx.activate(true);
-                    self.mouse_position = position;
+                    self.pointer.move_to(position);
                     PlatformInput::MouseUp(MouseUpEvent {
                         button: MouseButton::Left,
                         position,
@@ -6613,6 +6646,7 @@ impl Window {
                     })
                 }
                 FileDropEvent::Exited => {
+                    pointer_left = true;
                     cx.exit_platform_file_drag(self.handle.window_id());
                     self.refresh();
                     PlatformInput::FileDrop(FileDropEvent::Exited)
@@ -6624,22 +6658,23 @@ impl Window {
                 }
             },
             PlatformInput::LongPress(long_press) => {
-                self.mouse_position = if long_press.phase == crate::TouchPhase::Started {
-                    long_press.start_position
-                } else {
-                    long_press.position
-                };
+                self.pointer
+                    .move_to(if long_press.phase == crate::TouchPhase::Started {
+                        long_press.start_position
+                    } else {
+                        long_press.position
+                    });
                 if long_press.phase == crate::TouchPhase::Started {
                     self.long_press_capture = None;
                 }
                 PlatformInput::LongPress(long_press)
             }
             PlatformInput::TouchDrag(touch_drag) => {
-                self.mouse_position = touch_drag.start_position;
+                self.pointer.move_to(touch_drag.start_position);
                 PlatformInput::TouchDrag(touch_drag)
             }
             PlatformInput::BackGesture(back) => {
-                self.mouse_position = back.start_position;
+                self.pointer.move_to(back.start_position);
                 PlatformInput::BackGesture(back)
             }
             PlatformInput::MousePressure(_)
@@ -6672,6 +6707,11 @@ impl Window {
             self.dispatch_key_event(any_key_event, cx);
         } else if let Some(touch_event) = event.touch_event() {
             self.dispatch_touch_event(touch_event, cx);
+        }
+        // Exit listeners only run on hovered elements, so clear the hover after them.
+        if pointer_left && self.pointer.leave() {
+            self.mouse_hit_test = HitTest::default();
+            self.refresh();
         }
         if let PlatformInput::LongPress(long_press) = &event {
             match long_press.phase {
@@ -6781,19 +6821,19 @@ impl Window {
     fn dispatch_recognized_touch_gesture(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {
         match gesture {
             RecognizedTouchGesture::Scroll(scroll_wheel) => {
-                self.mouse_position = scroll_wheel.position;
+                self.pointer.move_to(scroll_wheel.position);
                 cx.propagate();
                 self.dispatch_mouse_event(&scroll_wheel, cx);
             }
             RecognizedTouchGesture::Tap { down, up } => {
-                self.mouse_position = up.position;
+                self.pointer.move_to(up.position);
                 cx.propagate();
                 self.dispatch_mouse_event(&down, cx);
                 cx.propagate();
                 self.dispatch_mouse_event(&up, cx);
             }
             RecognizedTouchGesture::TouchDrag(touch_drag) => {
-                self.mouse_position = touch_drag.start_position;
+                self.pointer.move_to(touch_drag.start_position);
                 cx.propagate();
                 self.default_prevented = false;
                 let started = touch_drag.phase == crate::TouchPhase::Started;
@@ -6804,11 +6844,12 @@ impl Window {
                 }
             }
             RecognizedTouchGesture::LongPress(long_press) => {
-                self.mouse_position = if long_press.phase == crate::TouchPhase::Started {
-                    long_press.start_position
-                } else {
-                    long_press.position
-                };
+                self.pointer
+                    .move_to(if long_press.phase == crate::TouchPhase::Started {
+                        long_press.start_position
+                    } else {
+                        long_press.position
+                    });
                 cx.propagate();
                 self.default_prevented = false;
                 let started = long_press.phase == crate::TouchPhase::Started;
@@ -6866,7 +6907,7 @@ impl Window {
     }
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
-        self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position());
+        self.mouse_hit_test = self.pointer_hit_test();
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         if self.is_inspector_picking(cx) {
@@ -8326,7 +8367,7 @@ impl Window {
         self.with_absolute_element_offset(origin, |window| element.prepaint(window, cx));
         self.prepaint_deferred_draws(0, cx);
         self.rendered_frame.records.prepare_native_view_hitboxes();
-        self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position);
+        self.mouse_hit_test = self.pointer_hit_test();
 
         self.invalidator.set_phase(DrawPhase::Paint);
         self.rendered_frame.scene.clear();
@@ -12614,7 +12655,7 @@ mod tests {
             modifiers: Default::default(),
         }));
         assert_eq!(
-            platform_window.simulate_window_control_hit_test(),
+            platform_window.simulate_window_control_hit_test(point(px(16.), px(16.))),
             Some(WindowControlArea::Close),
             "the initial paint registers the close button"
         );
@@ -12622,6 +12663,11 @@ mod tests {
         cx.run_frame();
         let initial_renders = button.read_with(cx, |button, _| button.renders);
 
+        // Windows can query a different point before delivering a mouse move.
+        assert_eq!(
+            platform_window.simulate_window_control_hit_test(point(px(64.), px(64.))),
+            None,
+        );
         // Redraw the root without invalidating the cached button. Repeat to
         // check that the hitbox is available to the following frame too.
         for _ in 0..2 {
@@ -12638,7 +12684,7 @@ mod tests {
             })
             .expect("redraw the window");
             assert_eq!(
-                platform_window.simulate_window_control_hit_test(),
+                platform_window.simulate_window_control_hit_test(point(px(16.), px(16.))),
                 Some(WindowControlArea::Close),
                 "reusing the paint preserves the close button"
             );

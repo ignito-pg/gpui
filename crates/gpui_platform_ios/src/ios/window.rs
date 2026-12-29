@@ -236,6 +236,7 @@ impl std::ops::Deref for IosWindow {
 }
 
 pub(crate) struct IosWindowState {
+    handle: AnyWindowHandle,
     platform: Weak<IosPlatformState>,
     keyboard_observers:
         RefCell<Vec<Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>>>,
@@ -294,7 +295,7 @@ pub(crate) struct IosWindowState {
 impl IosWindow {
     #[allow(deprecated)] // Window construction can precede scene connection.
     pub(super) fn new(
-        _handle: AnyWindowHandle,
+        handle: AnyWindowHandle,
         _params: WindowParams,
         platform: &Rc<IosPlatformState>,
     ) -> anyhow::Result<Self> {
@@ -416,6 +417,7 @@ impl IosWindow {
         view.addSubview(&text_input_view);
 
         let state = IosWindowState {
+            handle,
             platform: Rc::downgrade(platform),
             keyboard_observers: RefCell::default(),
             display_id: Cell::new(IosDisplay::from_screen(window.screen()).id()),
@@ -473,6 +475,14 @@ impl IosWindowState {
         self.window.setWindowScene(Some(scene));
         self.window.makeKeyAndVisible();
         self.handle_layout_change();
+    }
+
+    pub(super) fn handle(&self) -> AnyWindowHandle {
+        self.handle
+    }
+
+    pub(super) fn is_key_window(&self) -> bool {
+        self.window.isKeyWindow()
     }
 
     fn register_keyboard_observers(self: &Rc<Self>) {
@@ -970,7 +980,7 @@ impl PlatformWindow for IosWindow {
     }
 
     fn is_active(&self) -> bool {
-        self.window.isKeyWindow()
+        self.is_key_window()
     }
 
     fn is_hovered(&self) -> bool {

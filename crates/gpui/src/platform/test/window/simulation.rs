@@ -194,6 +194,14 @@ impl TestWindow {
         }
     }
 
+    /// Reports that the pointer entered at `position`, without the mouse move
+    /// that usually follows.
+    #[cfg(test)]
+    pub(crate) fn simulate_mouse_enter(&self, position: Point<Pixels>) {
+        self.0.lock().mouse_position = position;
+        self.set_hovered(true);
+    }
+
     /// Updates the window's hover state from mouse moves and exits, then delivers the event.
     pub(crate) fn simulate_input(&self, event: PlatformInput) -> bool {
         match &event {
@@ -326,10 +334,13 @@ impl TestWindow {
         self.0.lock().frame_wake_count.get()
     }
 
-    /// Returns the window control under the pointer using the platform hit-test callback.
-    pub(crate) fn simulate_window_control_hit_test(&self) -> Option<WindowControlArea> {
+    /// Queries the window control at a logical client point without moving the pointer.
+    pub(crate) fn simulate_window_control_hit_test(
+        &self,
+        position: Point<Pixels>,
+    ) -> Option<WindowControlArea> {
         let mut callback = self.0.lock().hit_test_window_control_callback.take()?;
-        let area = callback();
+        let area = callback(position);
         self.0.lock().hit_test_window_control_callback = Some(callback);
         area
     }

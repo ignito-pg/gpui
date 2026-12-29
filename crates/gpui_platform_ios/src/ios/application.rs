@@ -1,5 +1,5 @@
 use super::{CallbackSlot, platform::IosPlatformState, window::IosWindowState};
-use gpui::{AppLifecyclePhase, WindowVisibility};
+use gpui::{AnyWindowHandle, AppLifecyclePhase, WindowVisibility};
 use gpui_platform_apple::main_thread_marker;
 use objc2::{
     ClassType, DefinedClass, MainThreadOnly, Message, define_class, extern_class, extern_methods,
@@ -98,6 +98,15 @@ impl IosApplicationState {
         self.windows
             .borrow_mut()
             .retain(|entry| !entry.ptr_eq(&window));
+    }
+
+    pub(super) fn active_window(&self) -> Option<AnyWindowHandle> {
+        self.windows
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|window| window.is_key_window())
+            .map(|window| window.handle())
     }
 
     pub(super) fn with_windows(&self, mut callback: impl FnMut(&IosWindowState)) {

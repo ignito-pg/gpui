@@ -829,7 +829,13 @@ impl Platform for LinuxPlatform {
         let _ = (done_tx.send(Ok(None)), options);
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
-        let identifier = self.connection.borrow().window_identifier();
+        let (identifier, directory) = (
+            self.connection.borrow().window_identifier(),
+            portal_starting_directory(
+                options.starting_directory,
+                &self.foreground_executor().background_executor(),
+            ),
+        );
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
         self.foreground_executor()
@@ -841,6 +847,8 @@ impl Platform for LinuxPlatform {
                 };
 
                 let request = match ashpd::desktop::file_chooser::OpenFileRequest::default()
+                    .current_folder::<PathBuf>(directory.await)
+                    .unwrap_or_default()
                     .identifier(identifier.await)
                     .modal(true)
                     .title(title)
@@ -1178,6 +1186,23 @@ fn keyring_disabled<T>() -> Task<Result<T>> {
         "credential storage is unsupported without the `keyring` feature",
     );
     Task::ready(Err(error.into()))
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn portal_starting_directory(
+    directory: Option<PathBuf>,
+    executor: &BackgroundExecutor,
+) -> Task<Option<PathBuf>> {
+    let Some(directory) = directory else {
+        return Task::ready(None);
+    };
+    executor.spawn_blocking(move || {
+        // The portal runs in a different process. Resolve relative paths here
+        // and omit the hint if the directory can't be opened.
+        let directory = std::path::absolute(directory).ok()?;
+        directory.read_dir().ok()?;
+        Some(directory)
+    })
 }
 
 /// Opens `target` with the first of the desktop's launchers that succeeds. Returns whether one
@@ -1773,6 +1798,27 @@ mod tests {
     use super::*;
     #[cfg(any(feature = "wayland", feature = "x11"))]
     use gpui::{Point, px};
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[gpui::test]
+    async fn portal_starting_directory_uses_absolute_readable_folders(
+        executor: BackgroundExecutor,
+    ) {
+        assert_eq!(
+            portal_starting_directory(Some(PathBuf::from(".")), &executor).await,
+            Some(env::current_dir().unwrap())
+        );
+
+        let file = env::current_exe().unwrap();
+        for directory in [
+            None,
+            Some(file.join("missing")),
+            Some(file),
+            Some(PathBuf::from("bad\0path")),
+        ] {
+            assert_eq!(portal_starting_directory(directory, &executor).await, None);
+        }
+    }
 
     #[test]
     fn power_mode_callbacks_can_reenter_and_replace_themselves() -> anyhow::Result<()> {
