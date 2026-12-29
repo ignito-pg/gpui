@@ -494,7 +494,7 @@ impl IosWindowState {
                     };
                     let frame = frame_value.CGRectValue();
                     if let Some(window) = window.upgrade() {
-                        window.set_keyboard_height(frame.size.height as f32);
+                        window.set_keyboard_height(window.keyboard_inset(frame));
                     }
                 });
 
@@ -712,6 +712,21 @@ impl IosWindowState {
         self.appearance_changed_callback.with(|callback| callback());
     }
 
+    /// How far a keyboard at `screen_frame`, in screen coordinates, reaches up from the
+    /// bottom of the view.
+    fn keyboard_inset(&self, screen_frame: CGRect) -> f32 {
+        // Without a source window, UIKit converts from screen coordinates.
+        let window_frame = self.window.convertRect_fromWindow(screen_frame, None);
+        let frame = self
+            .view
+            .convertRect_fromView(window_frame, Some(&self.window));
+        covered_bottom_edge(
+            bounds_from_rect(self.view.bounds()),
+            bounds_from_rect(frame),
+        )
+        .into()
+    }
+
     fn set_keyboard_height(&self, height: f32) {
         let height = height.max(0.);
         if (self.keyboard_height.get() - height).abs() <= 0.5 {
@@ -812,6 +827,23 @@ impl IosWindowState {
 /// Whether UIKit can resolve corner configurations, which arrived in iOS 26.
 fn reports_corner_radii(view: &UIView) -> bool {
     view.respondsToSelector(sel!(effectiveRadiusForCorner:))
+}
+
+fn bounds_from_rect(rect: CGRect) -> Bounds<Pixels> {
+    Bounds {
+        origin: Point::new(px(rect.origin.x as f32), px(rect.origin.y as f32)),
+        size: size(px(rect.size.width as f32), px(rect.size.height as f32)),
+    }
+}
+
+/// The bottom inset that keeps a view's content above the keyboard, or zero if the keyboard
+/// doesn't cover any of the view.
+fn covered_bottom_edge(view: Bounds<Pixels>, keyboard: Bounds<Pixels>) -> Pixels {
+    let covered = view.intersect(&keyboard);
+    if covered.is_empty() {
+        return Pixels::ZERO;
+    }
+    view.bottom() - covered.top()
 }
 
 impl Drop for IosWindow {
@@ -1071,7 +1103,34 @@ impl PlatformWindow for IosWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::CallbackSlot;
+    use super::{CallbackSlot, covered_bottom_edge};
+    use gpui::{Bounds, Pixels, point, px, size};
+
+    const VIEW: Bounds<Pixels> = Bounds {
+        origin: point(px(0.), px(0.)),
+        size: size(px(400.), px(800.)),
+    };
+
+    #[test]
+    fn docked_keyboard_insets_the_view_by_its_height() {
+        let keyboard = Bounds::new(point(px(0.), px(500.)), size(px(400.), px(300.)));
+        assert_eq!(covered_bottom_edge(VIEW, keyboard), px(300.));
+    }
+
+    #[test]
+    fn keyboard_outside_the_view_does_not_inset_it() {
+        let below = Bounds::new(point(px(0.), px(800.)), size(px(400.), px(300.)));
+        assert_eq!(covered_bottom_edge(VIEW, below), px(0.));
+
+        let beside = Bounds::new(point(px(400.), px(500.)), size(px(400.), px(300.)));
+        assert_eq!(covered_bottom_edge(VIEW, beside), px(0.));
+    }
+
+    #[test]
+    fn only_the_covered_part_of_the_keyboard_insets_the_view() {
+        let keyboard = Bounds::new(point(px(-200.), px(700.)), size(px(800.), px(300.)));
+        assert_eq!(covered_bottom_edge(VIEW, keyboard), px(100.));
+    }
 
     #[test]
     fn callback_is_unavailable_during_dispatch_and_restored_afterward() {

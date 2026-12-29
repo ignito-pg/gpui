@@ -231,6 +231,10 @@ impl Element for Div {
                 child_min = child_min.min(&child_bounds.origin);
                 child_max = child_max.max(&child_bounds.bottom_right());
                 children.push(child_bounds);
+
+                if has_prepaint_listener {
+                    children_bounds.push(child_bounds);
+                }
             }
             scroll_handle.set_children(children);
             (child_max - child_min).into()
@@ -416,11 +420,11 @@ mod tests {
         cx.update(|window, cx| {
             let scroll = view.read(cx).scroll.clone();
             let rows = view.read(cx).rows.clone();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let nodes = window.layout_node_count();
             for (ix, row) in rows.iter().enumerate() {
                 window.focus_next(cx);
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 // Retrying the same tree should reuse its layout nodes.
                 assert_eq!(window.layout_node_count(), nodes);
                 assert!(row.is_focused(window));
@@ -442,15 +446,15 @@ mod tests {
             assert_eq!(focused.bounds().unwrap().y1, 200. * scale);
 
             window.focus_next(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert!(rows[0].is_focused(window));
             assert_eq!(scroll.offset().y, px(0.));
             window.focus_prev(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert!(rows[23].is_focused(window));
             assert_eq!(scroll.offset().y, px(-760.));
             window.focus_next(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(scroll.offset().y, px(0.));
         });
     }
@@ -492,9 +496,9 @@ mod tests {
                 })
             });
             cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 window.focus_next(cx);
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 assert_eq!(scroll.offset().x, if x { px(-80.) } else { px(0.) });
                 assert_eq!(scroll.offset().y, if y { px(-40.) } else { px(0.) });
             });
@@ -527,13 +531,13 @@ mod tests {
             })
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.focus_next(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(scroll.offset(), point(px(-40.), px(-60.)));
             scroll.set_offset(point(px(-100.), px(-100.)));
             window.focus_next(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(scroll.offset(), point(px(-100.), px(-100.)));
         });
     }
@@ -578,9 +582,9 @@ mod tests {
                 })
             });
             cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 window.focus_next(cx);
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let bounds = window.rendered_frame.debug_bounds["target"];
                 if horizontal {
                     assert_eq!(inner.offset(), point(px(-140.), px(0.)));
@@ -624,13 +628,13 @@ mod tests {
             })
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
+            window.draw(cx);
             assert_eq!(window.rendered_frame.debug_bounds["target"].top(), px(200.));
             window.focus_next(cx);
             let mut frames = Vec::new();
             for _ in 0..2 {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let bounds = window.rendered_frame.debug_bounds["target"];
                 assert_eq!(bounds.top(), px(80.));
                 let hitboxes = window.rendered_frame.records.hitboxes();
@@ -654,41 +658,41 @@ mod tests {
             let scroll = view.read(cx).scroll.clone();
             let rows = view.read(cx).rows.clone();
             scroll.set_offset(point(px(0.), px(-10.)));
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.focus(&rows[7], cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(scroll.offset().y, px(-10.));
 
             window.focus_prev(cx);
             window.focus(&rows[5], cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(scroll.offset().y, px(-10.));
 
             window.focus_next(cx);
             window.blur(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(scroll.offset().y, px(-10.));
         });
 
         // The first row is partially clipped. Clicking it should still focus it in place.
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert!(view.read(cx).rows[0].is_focused(window));
             assert_eq!(view.read(cx).scroll.offset().y, px(-10.));
             window.focus_next(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(view.read(cx).scroll.offset().y, px(-10.));
         });
         cx.simulate_keystrokes("shift-tab shift-tab");
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert!(view.read(cx).rows[7].is_focused(window));
             assert_eq!(view.read(cx).scroll.offset().y, px(-120.));
         });
         cx.simulate_keystrokes("tab");
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert!(view.read(cx).rows[0].is_focused(window));
             assert_eq!(view.read(cx).scroll.offset().y, px(0.));
         });
@@ -719,12 +723,12 @@ mod tests {
             })
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.focus_next(cx);
             hidden.set(true);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             hidden.set(false);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(scroll.offset().y, px(0.));
         });
     }
@@ -777,11 +781,11 @@ mod tests {
             })
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(empty.max_offset(), Point::default());
             assert_eq!(icon.max_offset(), Point::default());
             window.focus_next(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(
                 window.rendered_frame.debug_bounds["target"].bottom(),
                 px(98.)
@@ -810,9 +814,9 @@ mod tests {
             })
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.focus_next(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
 
@@ -865,13 +869,13 @@ mod tests {
                 item_ix: 2,
                 offset_in_item: px(0.),
             });
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             state.scroll_to(crate::ListOffset {
                 item_ix: 2,
                 offset_in_item: px(10.),
             });
             window.focus_next(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             // The list first exposes the full row. The div then reveals its final position.
             assert_eq!(state.logical_scroll_top().offset_in_item, px(0.));
             assert_eq!(scroll.offset().y, px(-60.));
@@ -950,10 +954,10 @@ mod tests {
             }
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             painted_positions.borrow_mut().clear();
             window.focus_next(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.run_next_frame_callbacks(cx);
             assert_eq!(*painted_positions.borrow(), [px(180.)]);
             assert_eq!(one_shot_runs.get(), 1);
@@ -962,7 +966,7 @@ mod tests {
             // Discarding the first pass leaves the same frame as drawing once.
             let revealed = window.rendered_frame.oracle_snapshot();
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(revealed, window.rendered_frame.oracle_snapshot());
         });
     }
@@ -1016,11 +1020,11 @@ mod tests {
             }
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             // Tab scrolls the container so the cached sibling is prepainted in pass 1
             // and omitted in pass 2.
             window.focus_next(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(scroll.offset().y, px(-120.));
 
             // A read in the discarded pass must not subscribe the window.
@@ -1031,7 +1035,7 @@ mod tests {
             // pass-1 cache entry must not survive to be reused out of bounds.
             scroll.set_offset(Point::default());
             cx.notify(root.entity_id());
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
 
@@ -1066,9 +1070,9 @@ mod tests {
             })
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.focus_next(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(first.offset().y, px(0.));
             assert_eq!(second.offset().y, px(-120.));
         });
@@ -1129,13 +1133,13 @@ mod tests {
                 item_ix: 2,
                 offset_in_item: px(0.),
             });
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             state.scroll_to(crate::ListOffset {
                 item_ix: 2,
                 offset_in_item: px(10.),
             });
             window.focus_next(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(first.offset().y, px(-120.));
         });
     }
@@ -1161,9 +1165,9 @@ mod tests {
             cx.simulate_scale_factor_change(scale_factor);
             cx.update(|window, cx| {
                 handle.0.borrow().base_handle.set_offset(Point::default());
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 handle.scroll_to_bottom();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 assert_eq!(
                     handle.is_scrolled_to_end(),
                     Some(true),
@@ -1181,12 +1185,193 @@ mod tests {
                     .base_handle
                     .set_offset(point(px(0.), -(max_y - px(0.005))));
                 handle.scroll_to_bottom();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 assert_eq!(
                     handle.is_scrolled_to_end(),
                     Some(true),
                     "near-end scale_factor={scale_factor}"
                 );
+            });
+        }
+    }
+
+    struct ScrollContainer {
+        scroll_handle: Option<ScrollHandle>,
+        reported: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    }
+
+    impl Render for ScrollContainer {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let reported = self.reported.clone();
+            let container = div()
+                .on_children_prepainted(move |bounds, _, _| *reported.borrow_mut() = bounds)
+                .id("container")
+                .w(px(100.))
+                .h(px(30.))
+                .overflow_y_scroll()
+                .children((0..3).map(|_| div().w(px(10.)).h(px(20.))));
+            match &self.scroll_handle {
+                Some(scroll_handle) => container.track_scroll(scroll_handle),
+                None => container,
+            }
+        }
+    }
+
+    #[crate::test]
+    fn children_prepainted_reports_children_of_a_tracked_scroll_container(cx: &mut TestAppContext) {
+        let expected = [px(0.), px(20.), px(40.)]
+            .map(|top| Bounds::new(point(px(0.), top), size(px(10.), px(20.))));
+
+        for scroll_handle in [None, Some(ScrollHandle::new())] {
+            let reported = Rc::new(RefCell::new(Vec::new()));
+            cx.add_window_view(|_, _| ScrollContainer {
+                scroll_handle: scroll_handle.clone(),
+                reported: reported.clone(),
+            });
+            assert_eq!(
+                *reported.borrow(),
+                expected,
+                "tracked: {}",
+                scroll_handle.is_some()
+            );
+            if let Some(scroll_handle) = scroll_handle {
+                assert_eq!(scroll_handle.bounds_for_item(2), Some(expected[2]));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn tab_reveal_updates_on_children_prepainted_and_scroll_handle_bounds(cx: &mut TestAppContext) {
+        let expected_at = |offset_y: Pixels| {
+            [px(100.), px(120.), px(140.)]
+                .map(|top| Bounds::new(point(px(0.), top + offset_y), size(px(80.), px(20.))))
+        };
+
+        for inner_handle in [None, Some(ScrollHandle::new())] {
+            let outer_handle = ScrollHandle::new();
+            let reported = Rc::new(RefCell::new(Vec::new()));
+            let prepaint_calls = Rc::new(Cell::new(0));
+            let (_, mut cx) = cx.add_window_view(|_, cx| {
+                let outer_handle = outer_handle.clone();
+                let inner_handle = inner_handle.clone();
+                let reported = reported.clone();
+                let prepaint_calls = prepaint_calls.clone();
+                let top = cx.focus_handle().tab_stop(true);
+                let rows: Vec<_> = (0..3).map(|_| cx.focus_handle().tab_stop(true)).collect();
+                TabScene(move || {
+                    let reported = reported.clone();
+                    let prepaint_calls = prepaint_calls.clone();
+                    let inner = div()
+                        .on_children_prepainted(move |bounds, _, _| {
+                            prepaint_calls.set(prepaint_calls.get() + 1);
+                            *reported.borrow_mut() = bounds;
+                        })
+                        .id("inner")
+                        .w(px(100.))
+                        .h(px(40.))
+                        .overflow_y_scroll()
+                        .children(rows.iter().enumerate().map(|(ix, handle)| {
+                            div()
+                                .id(("row", ix))
+                                .track_focus(handle)
+                                .debug_selector(move || format!("row-{ix}"))
+                                .w(px(80.))
+                                .h(px(20.))
+                        }));
+                    let inner = match &inner_handle {
+                        Some(handle) => inner.track_scroll(handle),
+                        None => inner,
+                    };
+                    div().child(
+                        div()
+                            .id("outer")
+                            .size(px(120.))
+                            .overflow_y_scroll()
+                            .track_scroll(&outer_handle)
+                            .child(div().id("top").track_focus(&top).w(px(80.)).h(px(20.)))
+                            .child(div().h(px(80.)))
+                            .child(inner),
+                    )
+                })
+            });
+
+            cx.update(|window, cx| {
+                prepaint_calls.set(0);
+                window.draw(cx);
+                let initial = expected_at(px(0.));
+                assert_eq!(prepaint_calls.get(), 1);
+                assert_eq!(*reported.borrow(), initial);
+                if let Some(handle) = &inner_handle {
+                    assert_eq!(
+                        handle.bounds(),
+                        Bounds::new(point(px(0.), px(100.)), size(px(100.), px(40.)))
+                    );
+                    for (ix, bounds) in initial.iter().enumerate() {
+                        assert_eq!(handle.bounds_for_item(ix), Some(*bounds));
+                    }
+                }
+
+                // Shift+Tab wraps to the last row inside `inner`, scrolling both
+                // `inner` and `outer` and retrying prepaint with updated bounds.
+                window.focus_prev(cx);
+                window.draw(cx);
+                let shifted = expected_at(px(-20.));
+                assert_eq!(prepaint_calls.get(), 3);
+                assert_eq!(outer_handle.offset().y, px(-20.));
+                assert_eq!(*reported.borrow(), shifted);
+                assert_eq!(
+                    window.rendered_frame.debug_bounds["row-2"],
+                    Bounds::new(point(px(0.), px(100.)), size(px(80.), px(20.)))
+                );
+                if let Some(handle) = &inner_handle {
+                    assert_eq!(handle.offset().y, px(-20.));
+                    assert_eq!(
+                        handle.bounds(),
+                        Bounds::new(point(px(0.), px(80.)), size(px(100.), px(40.)))
+                    );
+                    for (ix, bounds) in shifted.iter().enumerate() {
+                        assert_eq!(handle.bounds_for_item(ix), Some(*bounds));
+                    }
+                }
+
+                // Tab wraps to `top`, scrolling `outer` back and shifting `inner`'s
+                // reported child bounds and scroll-handle bounds back on retry.
+                window.focus_next(cx);
+                window.draw(cx);
+                assert_eq!(prepaint_calls.get(), 5);
+                assert_eq!(outer_handle.offset().y, px(0.));
+                assert_eq!(*reported.borrow(), initial);
+                if let Some(handle) = &inner_handle {
+                    assert_eq!(handle.offset().y, px(-20.));
+                    assert_eq!(
+                        handle.bounds(),
+                        Bounds::new(point(px(0.), px(100.)), size(px(100.), px(40.)))
+                    );
+                    for (ix, bounds) in initial.iter().enumerate() {
+                        assert_eq!(handle.bounds_for_item(ix), Some(*bounds));
+                    }
+                }
+
+                // Tab moves to `row-0`, scrolling `inner` back to the top on retry.
+                window.focus_next(cx);
+                window.draw(cx);
+                assert_eq!(prepaint_calls.get(), 7);
+                assert_eq!(outer_handle.offset().y, px(0.));
+                assert_eq!(*reported.borrow(), initial);
+                assert_eq!(
+                    window.rendered_frame.debug_bounds["row-0"],
+                    Bounds::new(point(px(0.), px(100.)), size(px(80.), px(20.)))
+                );
+                if let Some(handle) = &inner_handle {
+                    assert_eq!(handle.offset().y, px(0.));
+                    assert_eq!(
+                        handle.bounds(),
+                        Bounds::new(point(px(0.), px(100.)), size(px(100.), px(40.)))
+                    );
+                    for (ix, bounds) in initial.iter().enumerate() {
+                        assert_eq!(handle.bounds_for_item(ix), Some(*bounds));
+                    }
+                }
             });
         }
     }
